@@ -49,7 +49,7 @@ jobs:
           import re, sys
           path, ver = sys.argv[1], sys.argv[2]
           html = open(path, encoding="utf-8").read()
-          html = re.sub(r'((?:href|src)="(?:css/styles\.css|js/[a-z-]+\.js))"', rf'\1?v={ver}"', html)
+          html = re.sub(r'((?:href|src)="(?:css/styles\.css|js/[a-z0-9-]+\.js))"', rf'\1?v={ver}"', html)
           open(path, "w", encoding="utf-8").write(html)
           print("Stamped cache-busting version:", ver)
           PY
