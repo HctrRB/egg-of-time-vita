@@ -86,5 +86,6 @@ int ss_compose(uint32_t *main, uint32_t *top, uint32_t *bottom, const uint32_t *
 #ifdef EGG_VITA
 int ss_compose_vita(uint16_t *main, const uint16_t *top, const uint16_t *bottom, const uint16_t *wide, int wide_stride,
                     int wide_w, int wide_h, const uint16_t *bottom_shifted, int shifted_stride,
-                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out);
+                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out,
+                    int *main_h_out);
 #endif

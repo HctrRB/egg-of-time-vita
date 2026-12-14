@@ -118,6 +118,9 @@ target_compile_options(eggoftime PRIVATE
     -ffunction-sections -fdata-sections -fno-strict-aliasing
     $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
 target_link_options(eggoftime PRIVATE -Wl,--gc-sections)
+# Keep Segment 1 at 0x82030000 so vita-elf-create's ~0xa2c SCE metadata appended
+# to Segment 0 does not collide with 0x82020000 (which crashes vita-elf-create 0xc0000374).
+target_link_options(eggoftime PRIVATE -Wl,--section-start=.init_array=0x82030000)
 set_source_files_properties(
     runtime/video.c runtime/spu.c runtime/vita_gxm.c runtime/hle_nitro.c
     PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize;-DNDEBUG")

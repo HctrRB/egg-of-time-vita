@@ -140,6 +140,7 @@ typedef struct Engine {
                      * registers, those below with line 191's (but see effect_rows). Rows are numbered from the screen's
                      * top (-rows..), and the buffers hold them from their first (FROW). The text box and the sprites
                      * drawn in screen coordinates go to ui_frame (192 rows) to be shown at the original scale. */
+    int ui_split;   /* UI layer separation enabled for this engine (rows > 0 or 320x180 pixel-perfect crop) */
     int band_top, band_rows; /* effect_rows: the lines a battle effect is on, stretched over the picture's rows, */
     int ring;                /* or (a ring) drawn from its circles beyond them, its tables repeating every */
     int band_period;         /* band_period lines (0: the nearest line's) */
@@ -275,6 +276,8 @@ static uint8_t ui_stays[VIDEO_LINE_MAX * SCREEN_H]; /* the UI pixel is a number 
  * edges (ui_to_edges) the menu leaves those rows, so the numbers are laid over it there. */
 static EggPx ui_placed[VIDEO_LINE_MAX * SCREEN_H];
 static SDL_AtomicInt ui_edges; /* video_set_ui_edges */
+static SDL_AtomicInt ui_crop180; /* video_set_ui_crop180 */
+static SDL_AtomicInt menu_180; /* video_set_menu_180 */
 static SDL_Mutex *present_lock;
 static uint64_t present_serial;
 static int camera_known, camera_x, camera_y; /* the field camera at the last frame */
@@ -293,6 +296,7 @@ static uint32_t still_frame[VIDEO_LINE_MAX * VIDEO_ROWS_MAX]; /* still layer of 
 #endif
 static uint8_t oam_rows[2][VIDEO_ROWS_MAX][128];
 static uint8_t oam_row_n[2][VIDEO_ROWS_MAX];
+static uint8_t oam_row_ui[2][VIDEO_ROWS_MAX];
 
 /* HD graphics mods (gfx_mod.c): while HD tiles are loaded, each pixel also records where its colour came from
  * (VideoHd), so the display can draw it again from the HD art. A layer pixel's source is its tile (looked up by
@@ -323,7 +327,7 @@ typedef struct VideoPub {
     uint32_t party[VIDEO_LINE_MAX * VIDEO_ROWS_MAX];
     uint32_t still[VIDEO_LINE_MAX * VIDEO_ROWS_MAX];
 #endif
-    int32_t origin[SCREEN_W * SCREEN_H];
+    int32_t origin[320 * SCREEN_H];
     int main_w, main_h;
 #ifdef EGG_VITA
     int main_stride;
@@ -1530,7 +1534,7 @@ static void render_objs_cols(const Engine *e, int y, uint32_t dispcnt, ObjLine *
         int w = obj_w[shape][size], h = obj_h[shape][size];
         int bw = w, bh = h;
         if (affine && (a0 & 0x200)) { bw *= 2; bh *= 2; }
-        int ui = e->rows && !affine && (a1 & WS_OAM_UI) ? (a1 & WS_OAM_PLACED ? 2 : 1) : 0;
+        int ui = e->ui_split && !affine && (a1 & WS_OAM_UI) ? (a1 & WS_OAM_PLACED ? 2 : 1) : 0;
         /* A number placed at an actor above the screen (damage on a turret at the room's top: its Y on the DS screen
          * -23 and rising) goes with the world there: the UI layer has the screen's lines alone, and it showed only
          * the number's few rows on them, then nothing. */
@@ -1783,6 +1787,10 @@ static void find_party(Engine *e, int dx, int dy, int gliding) {
 
 void video_set_camera_smoothing(int on) { SDL_SetAtomicInt(&party_wanted, on); }
 void video_set_ui_edges(int on) { SDL_SetAtomicInt(&ui_edges, on); }
+void video_set_ui_crop180(int on) { SDL_SetAtomicInt(&ui_crop180, on ? 1 : 0); }
+int video_ui_crop180(void) { return SDL_GetAtomicInt(&ui_crop180); }
+void video_set_menu_180(int on) { SDL_SetAtomicInt(&menu_180, on ? 1 : 0); }
+int video_menu_180(void) { return SDL_GetAtomicInt(&menu_180); }
 
 /* ---- composition ---- */
 
@@ -2654,7 +2662,8 @@ struct PpuFrameSnap {
     int room_bld_seen[2];
     uint8_t oam_rows[2][VIDEO_ROWS_MAX][128];
     uint8_t oam_row_n[2][VIDEO_ROWS_MAX];
-    int a_top, m, mb, w, rows, h;
+    uint8_t oam_row_ui[2][VIDEO_ROWS_MAX];
+    int a_top, m, mb, w, rows, h, ui_split;
     uint16_t eb_bg3_hofs, eb_bg3_vofs;
     int frame_dx, frame_dy, frame_cut;
     uint64_t ds_render_start_ns;
@@ -2723,6 +2732,9 @@ static const uint8_t *ppu_oam_row_ptr(const Engine *e, int row_idx, int *n_out) 
     }
     *n_out = (int)oam_row_n[e->id][row_idx];
     return oam_rows[e->id][row_idx];
+}
+static inline int ppu_oam_row_has_ui(const Engine *e, int row_idx) {
+    return e->snap ? e->snap->oam_row_ui[e->id][row_idx] : oam_row_ui[e->id][row_idx];
 }
 #endif
 
@@ -3152,13 +3164,19 @@ static void engine_frame_start(Engine *e) {
         /* Zoom out: the field and the world map, on the top screen. */
         e->rows = e->id == !a_top && (ss_in_field() || ss_in_overworld()) ? SDL_GetAtomicInt(&zoom_rows) : 0;
         if (e->rows) e->margin = SDL_GetAtomicInt(&zoom_margin);
+        e->ui_split = e->rows > 0 || (e->id == !a_top && e->margin > 0 && (ss_in_field() || ss_in_overworld()) &&
+                                      SDL_GetAtomicInt(&ui_crop180));
         for (int i = 0; i < 2; i++) { /* the rows above the screen come before its first */
             e->ref_x[i] -= e->rows * (int16_t)reg16(e, 0x22 + 0x10 * i);
             e->ref_y[i] -= e->rows * (int16_t)reg16(e, 0x26 + 0x10 * i);
         }
-        if (e->rows) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
+#ifdef EGG_VITA
+        if (e->ui_split && !ppu_started) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
+#else
+        if (e->ui_split) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
+#endif
 #ifndef EGG_VITA
-        if (e->rows && hd_on) memset(hd_ui, 0, sizeof hd_ui);
+        if (e->ui_split && hd_on) memset(hd_ui, 0, sizeof hd_ui);
 #endif
         e->band_rows = e->ring = e->rays = e->ring_union = 0;
         e->lines_top[1] = e->lines_top[0], e->lines_bottom[1] = e->lines_bottom[0];
@@ -3351,7 +3369,10 @@ static void engine_frame_start(Engine *e) {
     }
     int y_lo = SDL_max(e->draw_y0, -e->rows), y_hi = SDL_min(e->draw_y1, SCREEN_H - 1 + e->rows);
     if (y_lo <= y_hi) {
-        for (int y = y_lo; y <= y_hi; y++) oam_row_n[e->id][y + e->rows] = 0;
+        for (int y = y_lo; y <= y_hi; y++) {
+            oam_row_n[e->id][y + e->rows] = 0;
+            oam_row_ui[e->id][y + e->rows] = 0;
+        }
         for (int i = 0; i < 128; i++) {
             uint16_t a0 = oam16(e, (uint32_t)i * 8u), a1 = oam16(e, (uint32_t)i * 8u + 2u);
             int affine = a0 & 0x100;
@@ -3360,9 +3381,11 @@ static void engine_frame_start(Engine *e) {
             if (shape == 3) continue;
             int bh = obj_h[shape][size];
             if (affine && (a0 & 0x200)) bh *= 2;
-            int ui = e->rows && !affine && (a1 & WS_OAM_UI) ? (a1 & WS_OAM_PLACED ? 2 : 1) : 0;
+            int winsp = ((a0 >> 10) & 3) == 2;
+            int ui = e->ui_split && !affine && (a1 & WS_OAM_UI) ? (a1 & WS_OAM_PLACED ? 2 : 1) : 0;
             int above = ui == 2 && (a0 & 0xFF) >= SCREEN_H;
             if (above) ui = 0;
+            int has_ui = ui && !winsp;
             int spans[3][2], n_spans = 0;
             if (above) {
                 int oy = (a0 & 0xFF) - 256;
@@ -3396,6 +3419,7 @@ static void engine_frame_start(Engine *e) {
                     uint8_t cnt = oam_row_n[e->id][r];
                     oam_rows[e->id][r][cnt] = (uint8_t)i;
                     oam_row_n[e->id][r] = (uint8_t)(cnt + 1);
+                    if (has_ui) oam_row_ui[e->id][r] = 1;
                 }
             }
         }
@@ -3755,7 +3779,6 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
     int vy = c->vy;
     int in_w0y = c->in_w0y;
     int in_w1y = c->in_w1y;
-    int objs = c->objs;
     int is3d = c->is3d;
     int evy = c->evy;
     int margin_kept = c->margin_kept;
@@ -3769,6 +3792,10 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
     uint32_t ui_h = c->ui_h;
     uint16_t backdrop = c->backdrop;
     const ObjLine *o = c->o;
+    const int has_obj = o->any_obj;
+    const int has_win = o->any_win;
+    int objs = c->objs && has_obj;
+    const int winobj_on = winobj && has_win;
     const int16_t *ext0 = c->ext0;
     const int16_t *ext1 = c->ext1;
     VideoHd *hd = c->hd;
@@ -3798,6 +3825,14 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
         int wx = SDL_clamp(x - m, 0, SCREEN_W - 1), side = x - m != wx || line_side;
         /* a text box pixel (the party layer keeps it) */
         int still = still_box && x - m == wx && (((still_box & 1) && (bgline[0][x] & OPAQUE)) || ((still_box & 2) && (bgline[1][x] & OPAQUE)));
+#ifdef EGG_VITA
+        if (pass == 2 && !e->clouds && !still &&
+            (!has_obj || (!((o->color[x] & OPAQUE) && o->ui[x]) && !(o->placed[x] & OPAQUE)))) {
+            dst[x] = 0;
+            ui_stays[y * VIDEO_LINE_MAX + x] = 0;
+            continue;
+        }
+#endif
         int beyond = pass != 2 && e->room_clip && (x - m < e->room_x0 || x - m >= e->room_x1 || (e->rows && (y < e->room_y0 || y >= e->room_y1)));
         const int *pr = prio[side];
         uint16_t bldcnt = bld[side][0];
@@ -3813,26 +3848,26 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
             int uy0 = win0 && in_range(y, w0v >> 8, w0v & 0xFF), uy1 = win1 && in_range(y, w1v >> 8, w1v & 0xFF);
             if (uy0 && in_range(wx, (uint16_t)ui_h >> 8, ui_h & 0xFF)) ctl = winin & 0x3F;
             else if (uy1 && in_range(wx, ui_h >> 24, (ui_h >> 16) & 0xFF)) ctl = (winin >> 8) & 0x3F;
-            else if (winobj && o->win[x]) ctl = (winout >> 8) & 0x3F;
+            else if (winobj_on && o->win[x]) ctl = (winout >> 8) & 0x3F;
             else if (win0 || win1 || winobj) ctl = winout & 0x3F;
         } else if (e->ring && (ring_row || vx != vwx)) {
             int in = 0;
             for (int k = 0; k < ring_n; k++) in |= vx >= ring_sp[k][0] && vx < ring_sp[k][1];
             ctl = in ? winin & 0x3F
                      : e->ring_wins == 1 && in_w1y && in_window(vx, vwx, w1h, ext1) ? (winin >> 8) & 0x3F
-                     : winobj && o->win[x] ? (winout >> 8) & 0x3F
+                     : winobj_on && o->win[x] ? (winout >> 8) & 0x3F
                                            : winout & 0x3F;
         } else if (ray_row && (win0 || win1 || winobj) && !(vy < e->band_top ? e->rays_up : e->rays_down)) {
-            ctl = winobj && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F; /* the effect ended above, below */
+            ctl = winobj_on && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F; /* the effect ended above, below */
         } else if (ray_row && (win0 || win1 || winobj)) {
             int end = vy >= e->band_top;
             int in0 = win0 && (e->rays & 1 ? vx >= ray_sp[0][0] && vx < ray_sp[0][1] : in_w0y && in_tail(e, 0, end, vy, vx));
             int in1 = win1 && (e->rays & 2 ? vx >= ray_sp[1][0] && vx < ray_sp[1][1] : in_w1y && in_tail(e, 1, end, vy, vx));
-            ctl = in0 ? winin & 0x3F : in1 ? (winin >> 8) & 0x3F : winobj && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F;
+            ctl = in0 ? winin & 0x3F : in1 ? (winin >> 8) & 0x3F : winobj_on && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F;
         } else if (win0 || win1 || winobj) {
             if (in_w0y && in_window(vx, vwx, w0h, ext0)) ctl = winin & 0x3F;
             else if (in_w1y && in_window(vx, vwx, w1h, ext1)) ctl = (winin >> 8) & 0x3F;
-            else if (winobj && o->win[x]) ctl = (winout >> 8) & 0x3F;
+            else if (winobj_on && o->win[x]) ctl = (winout >> 8) & 0x3F;
             else ctl = winout & 0x3F;
         }
         /* A radial picture stretched to the view (bg_radial) shows the windows the game set on it stretched with
@@ -3974,8 +4009,8 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
         /* With the world map's clouds a layer of their own, a UI sprite (a place name) is over them, as itself. */
         int ui_top = pass == 2 && e->clouds && sprite_shows && dst[x] && (o->ui[x] || front) && (o->color[x] & OPAQUE);
         if (ui_top) dst[x] = to_px(o->color[x] & 0x7FFF);
-        if (pass == 2) ui_stays[y * VIDEO_LINE_MAX + x] = dst[x] && !still && (o->ui[x] == 2 || front);
-        if (pass == 2 && (o->placed[x] & OPAQUE) && (ctl & 0x10) && !ui_stays[y * VIDEO_LINE_MAX + x]) /* covered */
+        if (pass == 2) ui_stays[y * VIDEO_LINE_MAX + x] = dst[x] && !still && ((has_obj && o->ui[x] == 2) || front);
+        if (pass == 2 && has_obj && (o->placed[x] & OPAQUE) && (ctl & 0x10) && !ui_stays[y * VIDEO_LINE_MAX + x]) /* covered */
             ui_placed[y * VIDEO_LINE_MAX + x] = to_px(o->placed[x] & 0x7FFF);
         if (!pass && !side && !margin_kept && (wx < SIDE_COLS || wx >= SCREEN_W - SIDE_COLS)) { /* what the screen shows of each BG (repeat_bgs) */
             if (layer[0] < 4) acc->shown |= (uint8_t)(1 << layer[0]);
@@ -4038,7 +4073,7 @@ static void mix_strip(void *ctx, int worker, int chunk, int x0, int x1) {
     const ObjLine *const o = c->o;
 
     int fast_ok = !c->pass && (!c->winobj || !o->any_win) && !c->ring_row && !c->ray_row &&
-                  !c->still_box && !c->box && !c->ui_own && !e->sel_shift &&
+                  !c->still_box && !c->ui_own && !e->sel_shift &&
                   !e->party && !e->clouds && (!e->track_top || !e->panel_ui) && !e->still_bgs &&
                   !e->radial_bgs;
 #ifndef EGG_VITA
@@ -4131,7 +4166,7 @@ static void mix_strip(void *ctx, int worker, int chunk, int x0, int x1) {
         uint8_t cut_mask = 0;
         if (beyond && !e->repeat_bgs) {
             for (int l = 0; l < 6; l++) {
-                int solid = l < 4 && ((e->solid_bgs >> l) & 1);
+                int solid = l < 4 && (((l < 2 && !c->pass && (c->box >> l & 1) ? e->frame_solid : e->solid_bgs) >> l) & 1);
                 int first_l = (bldcnt >> l) & 1;
                 int tint = solid && (ctl & 0x20u) && first_l && effect == 1;
                 if (!(l < 4 && (((c->own_bgs | e->radial_bgs) >> l) & 1) && !tint)) cut_mask |= (uint8_t)(1u << l);
@@ -4518,6 +4553,15 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
 #endif
 
     int disp_mode = (dispcnt >> 16) & (e->id ? 1 : 3);
+#ifdef EGG_VITA
+    const int clear_ui_row = (ps != NULL) && e->ui_split && on_screen;
+#define CLEAR_UI_ROW_FULL()                                                                                          \
+    do {                                                                                                             \
+        memset(&ui_frame[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_frame);                                  \
+        memset(&ui_stays[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_stays);                                  \
+        memset(&ui_placed[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_placed);                                \
+    } while (0)
+#endif
     if (disp_mode == 0 || (dispcnt & 0x80)) {
         const EggPx white =
 #ifdef EGG_VITA
@@ -4526,6 +4570,9 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             0xFFFFFFFFu;
 #endif
         for (int x = 0; x < width; x++) out[x] = white;
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
     if (disp_mode == 2) { /* VRAM display: LCDC bank as a 15-bit bitmap */
@@ -4534,10 +4581,16 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             int sx = x - m;
             out[x] = sx < 0 || sx >= SCREEN_W ? EGG_PX_BLACK : to_px(vr16(bank, 0x1FFFF, ((uint32_t)ly * 256 + sx) * 2));
         }
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
     if (disp_mode == 3) {
         for (int x = 0; x < width; x++) out[x] = EGG_PX_BLACK; /* main memory display: not emulated */
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
 
@@ -4584,7 +4637,7 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         }
         int objs_any = ((dispcnt & 0x1000u) || (dispcnt & 0x8000u)) && objs_row_n > 0;
         if (objs_any) {
-            objline_clear_ex(ol, width, (dispcnt & 0x8000u) != 0, e->rows != 0);
+            objline_clear_ex(ol, width, (dispcnt & 0x8000u) != 0, e->ui_split != 0);
         } else {
             ol->any_obj = 0;
             ol->any_alpha = 0;
@@ -4707,7 +4760,7 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         if (on_screen && e->margin && !e->sel_shift && y == top_box_now && ((enabled[0] && box_bg(e, 0)) || (enabled[1] && box_bg(e, 1)))) top_box_now = y + 1;
 #endif
         for (int bg = 0; bg < 2; bg++) {
-            if (!(e->sliding || e->rows) || !enabled[bg] || !margin_bg(e, bg)) continue;
+            if (!(e->sliding || e->ui_split) || !enabled[bg] || !margin_bg(e, bg)) continue;
             const uint16_t *f = e->frame_bg[bg];
             memset(under[bg], 0, (size_t)width * sizeof *under[bg]);
             int uy = (e->frame_solid >> bg & 1) && !on_screen ? y & 7 : y; /* a one-tile overlay: as bg_text has it */
@@ -4721,7 +4774,7 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             memcpy(under[bg], bgline[bg], (size_t)m * sizeof *under[bg]);
             memcpy(under[bg] + m + SCREEN_W, bgline[bg] + m + SCREEN_W, (size_t)m * sizeof *under[bg]);
         }
-        if (box && !e->party && !e->rows) { /* the party layer starts here: the lines above have nothing on it */
+        if (box && !e->party && !e->ui_split) { /* the party layer starts here: the lines above have nothing on it */
 #ifndef EGG_VITA
             memset(party_frame, 0, (size_t)y * VIDEO_LINE_MAX * sizeof *party_frame);
             if (hd_on) memset(hd_party, 0, (size_t)y * VIDEO_LINE_MAX * sizeof *hd_party);
@@ -4741,16 +4794,22 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             }
         }
         int ui_line = 0;
-        if (e->rows && on_screen) {
-            if (objs_any) {
+        int row_has_ui = 0;
+        if (e->ui_split && on_screen) {
+            row_has_ui = objs_any && (e->party || ppu_oam_row_has_ui(e, y + e->rows));
+            if (row_has_ui) {
                 objline_clear_ex(ol_ui, width, (dispcnt & 0x8000u) != 0, 1);
                 PROF_E(e, PROF_OBJS, render_objs(e, y, dispcnt, ol_ui, 0, 0, 0, 1));
                 ui_line = box || memchr(ol_ui->ui, 1, (size_t)width) || memchr(ol_ui->ui, 2, (size_t)width);
             } else {
-                ol_ui->any_obj = ol_ui->any_alpha = ol_ui->any_win = 0;
                 ui_line = box;
             }
         }
+        if (clear_ui_row) {
+            if (!ui_line) CLEAR_UI_ROW_FULL();
+            else memset(&ui_placed[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_placed);
+        }
+#undef CLEAR_UI_ROW_FULL
 #else
         if (objs || (dispcnt & 0x8000)) PROF_E(e, PROF_OBJS, render_objs(e, y, dispcnt, ol, e->party, 0, 1, 1));
         if (e->obj_stretch) stretch_objs(e, ol);
@@ -4764,7 +4823,7 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         }
         /* Zoom out: this line has the text box or a sprite in screen coordinates, for the UI layer. */
         int ui_line = 0;
-        if (e->rows && on_screen) {
+        if (e->ui_split && on_screen) {
             objline_clear(ol_ui, width);
             if (objs || (dispcnt & 0x8000)) PROF_E(e, PROF_OBJS, render_objs(e, y, dispcnt, ol_ui, 0, 0, 0, 1));
             ui_line = box || memchr(ol_ui->ui, 1, (size_t)width) || memchr(ol_ui->ui, 2, (size_t)width);
@@ -4868,7 +4927,11 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         int ui_own = pass == 2 && on_screen; /* the UI layer: its own line's windows (see ctl below) */
         uint32_t ui_h = w_ext_on ? w_lines[y] : (uint32_t)w1h << 16 | w0h;
 #endif
+#ifdef EGG_VITA
+        const ObjLine *o = pass == 2 ? (row_has_ui ? ol_ui : ol) : pass ? ol_all : ol;
+#else
         const ObjLine *o = pass == 2 ? ol_ui : pass ? ol_all : ol;
+#endif
 #ifndef EGG_VITA
         EggPx *dst = pass == 2 ? &ui_frame[y * VIDEO_LINE_MAX] : !pass ? out : e->sel_shift ? &shifted_frame[y * VIDEO_LINE_MAX] : &party_frame[FROW(e, y)];
         VideoHd *hd = !hd_on ? NULL : pass == 2 ? &hd_ui[y * VIDEO_LINE_MAX] : !pass ? hd_row : e->sel_shift ? NULL : &hd_party[FROW(e, y)];
@@ -4899,10 +4962,27 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             }
         }
         int line_side = (!pass && box) || !on_screen;
-        int still_box = pass == 2 || !e->rows ? box : 0; /* the box's BGs whose pixels are still (see still below) */
+        int still_box = pass == 2 || !e->ui_split ? box : 0; /* the box's BGs whose pixels are still (see still below) */
         MixAcc acc[STRIPS_CHUNKS_MAX] = {{0}};
         MixCtx mc = {.e = e, .m = m, .y = y, .pass = pass, .line_side = line_side, .still_box = still_box, .box = box, .ui_own = ui_own, .win0 = win0, .win1 = win1, .winobj = winobj, .ring_row = ring_row, .ring_n = ring_n, .ray_row = ray_row, .vy = vy, .in_w0y = in_w0y, .in_w1y = in_w1y, .objs = objs, .is3d = is3d, .evy = evy, .margin_kept = margin_kept, .own_bgs = own_bgs, .w0v = w0v, .w1v = w1v, .winin = winin, .winout = winout, .w0h = w0h, .w1h = w1h, .ui_h = ui_h, .backdrop = backdrop, .o = o, .ext0 = ext0, .ext1 = ext1, .hd = hd, .a3d = a3d, .dst = dst, .enabled = enabled, .evas = evas, .evbs = evbs, .effects = effects, .prio = prio, .bld = bld, .order = order, .order_prio = order_prio, .orders = orders, .ring_sp = ring_sp, .ray_sp = ray_sp, .src = src, .bgline = bgline, .under = under, .bghd = bghd, .acc = acc};
-        strips_run(e->id, mix_strip, &mc, e->draw_x0 + m, e->draw_x1 + m);
+        int strip_x0 = e->draw_x0 + m, strip_x1 = e->draw_x1 + m;
+#ifdef EGG_VITA
+        if (pass == 2 && !row_has_ui && !e->clouds) {
+            int nx0 = SDL_max(strip_x0, m);
+            int nx1 = SDL_min(strip_x1, m + SCREEN_W);
+            if (nx0 > strip_x0) {
+                memset(&dst[strip_x0], 0, (size_t)(nx0 - strip_x0) * sizeof *dst);
+                memset(&ui_stays[y * VIDEO_LINE_MAX + strip_x0], 0, (size_t)(nx0 - strip_x0));
+            }
+            if (strip_x1 > nx1 && nx1 >= strip_x0) {
+                memset(&dst[nx1], 0, (size_t)(strip_x1 - nx1) * sizeof *dst);
+                memset(&ui_stays[y * VIDEO_LINE_MAX + nx1], 0, (size_t)(strip_x1 - nx1));
+            }
+            strip_x0 = nx0;
+            strip_x1 = nx1;
+        }
+#endif
+        if (strip_x0 < strip_x1) strips_run(e->id, mix_strip, &mc, strip_x0, strip_x1);
         for (int k = 0; k < STRIPS_CHUNKS_MAX; k++) { /* in column order, as one thread adds them up */
             e->shown_now |= acc[k].shown;
             if (acc[k].marker_seen) {
@@ -4990,7 +5070,7 @@ advance:
             }
 #endif
         }
-        for (int x = 0; e->rows && on_screen && x < width; x++) { /* the UI layer */
+        for (int x = 0; e->ui_split && on_screen && x < width; x++) { /* the UI layer */
 #ifndef EGG_VITA
             VideoHd *r = &hd_ui[y * VIDEO_LINE_MAX + x];
             if (hd_on && r->tile) {
@@ -5166,7 +5246,7 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
         if (on_screen && y < e->box_top && ((enabled[0] && box_bg(e, 0)) || (enabled[1] && box_bg(e, 1)))) e->box_top = y;
         if (on_screen && e->margin && !e->sel_shift && y == top_box_now && ((enabled[0] && box_bg(e, 0)) || (enabled[1] && box_bg(e, 1)))) top_box_now = y + 1;
         for (int bg = 0; bg < 2; bg++) {
-            if (!(e->sliding || e->rows) || !enabled[bg] || !margin_bg(e, bg)) continue;
+            if (!(e->sliding || e->ui_split) || !enabled[bg] || !margin_bg(e, bg)) continue;
             const uint16_t *f = e->frame_bg[bg];
             memset(under[bg], 0, sizeof under[bg]);
             int uy = (e->frame_solid >> bg & 1) && !on_screen ? y & 7 : y; /* a one-tile overlay: as bg_text has it */
@@ -5180,7 +5260,7 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
             memcpy(under[bg], bgline[bg], (size_t)m * sizeof *under[bg]);
             memcpy(under[bg] + m + SCREEN_W, bgline[bg] + m + SCREEN_W, (size_t)m * sizeof *under[bg]);
         }
-        if (box && !e->party && !e->rows) { /* the party layer starts here: the lines above have nothing on it */
+        if (box && !e->party && !e->ui_split) { /* the party layer starts here: the lines above have nothing on it */
             memset(party_frame, 0, (size_t)y * VIDEO_LINE_MAX * sizeof *party_frame);
 #ifndef EGG_VITA
             if (hd_on) memset(hd_party, 0, (size_t)y * VIDEO_LINE_MAX * sizeof *hd_party);
@@ -5200,7 +5280,7 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
         }
         /* Zoom out: this line has the text box or a sprite in screen coordinates, for the UI layer. */
         int ui_line = 0;
-        if (e->rows && on_screen) {
+        if (e->ui_split && on_screen) {
             memset(ol_ui, 0, sizeof *ol_ui);
             if (objs || (dispcnt & 0x8000)) render_objs(e, y, dispcnt, ol_ui, 0, 0, 0, 0);
             ui_line = box || memchr(ol_ui->ui, 1, (size_t)width) || memchr(ol_ui->ui, 2, (size_t)width);
@@ -5305,7 +5385,11 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
         if (!pass && !box && on_screen && m) room_bld[e->id][0] = bld[0][0], room_bld[e->id][1] = bld[0][1], room_bld_seen[e->id] = 1;
         int ui_own = pass == 2 && on_screen; /* the UI layer: its own line's windows (see ctl below) */
         uint32_t ui_h = win_ext_on ? win_lines[y] : (uint32_t)w1h << 16 | w0h;
+#ifdef EGG_VITA
+        const ObjLine *o = pass == 2 ? (row_has_ui ? ol_ui : ol) : pass ? ol_all : ol;
+#else
         const ObjLine *o = pass == 2 ? ol_ui : pass ? ol_all : ol;
+#endif
 #ifndef EGG_VITA
         EggPx *dst = pass == 2 ? &ui_frame[y * VIDEO_LINE_MAX] : !pass ? out : e->sel_shift ? &shifted_frame[y * VIDEO_LINE_MAX] : &party_frame[FROW(e, y)];
         VideoHd *hd = !hd_on ? NULL : pass == 2 ? &hd_ui[y * VIDEO_LINE_MAX] : !pass ? hd_row : e->sel_shift ? NULL : &hd_party[FROW(e, y)];
@@ -5324,7 +5408,7 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
             int still = 0; /* a text box pixel (the party layer keeps it) */
             int beyond = pass != 2 && e->room_clip && (x - m < e->room_x0 || x - m >= e->room_x1 || (e->rows && (y < e->room_y0 || y >= e->room_y1)));
             int bgs = beyond ? e->repeat_bgs | own_bgs | e->radial_bgs | e->radial_kept : 0xF; /* the BGs shown in this column */
-            for (int bg = 0; bg < 2; bg++) still |= (pass == 2 || !e->rows) && (box >> bg & 1) && x - m == wx && (bgline[bg][x] & OPAQUE);
+            for (int bg = 0; bg < 2; bg++) still |= (pass == 2 || !e->ui_split) && (box >> bg & 1) && x - m == wx && (bgline[bg][x] & OPAQUE);
             const int *pr = prio[side];
             uint16_t bldcnt = bld[side][0], bldalpha = bld[side][1];
             int eva = SDL_min(bldalpha & 31, 16), evb = SDL_min((bldalpha >> 8) & 31, 16), effect = (bldcnt >> 6) & 3;
@@ -5549,7 +5633,7 @@ advance:
                 line[x] = master_bright(p, f, mmode);
             }
         }
-        for (int x = 0; e->rows && on_screen && x < width; x++) { /* the UI layer */
+        for (int x = 0; e->ui_split && on_screen && x < width; x++) { /* the UI layer */
             VideoHd *r = &hd_ui[y * VIDEO_LINE_MAX + x];
             if (hd_on && r->tile) {
                 r->weight = (uint8_t)(r->weight * (16 - f) >> 4);
@@ -5620,7 +5704,7 @@ static void snap_save(RenderSnap *s, const Engine *e, int y) {
     s->eng = *e;
     s->own = engines_apart;
     s->has_party = !s->own || e->party || (e->sliding && !e->rows), s->has_still = !s->own || still_used(e);
-    s->has_ui = !s->own || e->rows, s->has_shifted = !s->own || e->sel_shift, s->has_top = !s->own || e->margin;
+    s->has_ui = !s->own || e->ui_split, s->has_shifted = !s->own || e->sel_shift, s->has_top = !s->own || e->margin;
     memcpy(s->frame, &frame[e->id][r], w * sizeof *frame[0]);
     memcpy(s->hd_frame, &hd_frame[e->id][r], w * sizeof *hd_frame[0]);
     if (s->has_party) memcpy(s->party, &party_frame[r], w * sizeof *party_frame), memcpy(s->hd_party, &hd_party[r], w * sizeof *hd_party);
@@ -5921,6 +6005,8 @@ static int marker_rect_diff(const uint16_t a[SCREEN_H][SCREEN_W], const uint16_t
     return 0;
 }
 
+static PPU_NOINLINE void ui_clamp_180(VideoPub *dst, int w);
+
 static PPU_NOINLINE void ppu_finish_frame_vita(PpuFrameSnap *s) {
     int a_top = s->a_top;
     const Engine *eb = &s->eng[a_top ? 1 : 0];
@@ -5969,7 +6055,7 @@ static PPU_NOINLINE void ppu_finish_frame_vita(PpuFrameSnap *s) {
         }
     }
     present_shifted_on = eb->sel_shift && mb == m;
-    int main_from = SS_FROM_WIDE;
+    int main_from = SS_FROM_WIDE, main_h_out = h;
     uint64_t ss_t0 = __builtin_expect(vita_prof_active, 0) ? SDL_GetTicksNS() : 0u;
     if (present_shifted_on) {
         for (int y = 0; y < SCREEN_H; y++) {
@@ -5978,23 +6064,29 @@ static PPU_NOINLINE void ppu_finish_frame_vita(PpuFrameSnap *s) {
     }
     back->main_w = ss_compose_vita(back->main, back->top, back->bottom, ft, VIDEO_LINE_MAX, w, h,
                                    present_shifted_on ? shifted_frame : NULL, VIDEO_LINE_MAX, shifted_sprite,
-                                   &main_from, back->origin, &back->taps, &back->main_stride);
+                                   &main_from, back->origin, &back->taps, &back->main_stride, &main_h_out);
     ppu_in_finish = 0;
     if (ss_t0) vita_prof_record_ss_compose((SDL_GetTicksNS() - ss_t0) / 1000u);
     back->from = main_from;
-    back->main_h = main_from == SS_FROM_WIDE ? h : SCREEN_H;
+    back->main_h = main_h_out;
     back->party_on = 0;
     back->still_on = 0;
     back->still_over = 0;
     back->still_x = back->still_y = 0.0f;
-    back->ui_on = rows && back->main_h == h;
-    back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
-    if (back->ui_h == SCREEN_H) {
-        for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
-            memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * sizeof *back->ui);
-        }
+    int ui_crop = !rows && s->ui_split;
+    back->ui_on = (rows || ui_crop) && back->main_h == h;
+    if (ui_crop && back->ui_on) {
+        back->ui_h = SCREEN_H;
+        ui_clamp_180(back, w);
     } else {
-        ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
+        if (back->ui_h == SCREEN_H) {
+            for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
+                memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * sizeof *back->ui);
+            }
+        } else {
+            ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        }
     }
 
     back->bottom_top_on = eb->track_top;
@@ -6244,6 +6336,7 @@ static void ppu_begin_frame_vita(void) {
         for (int r = r_lo; r <= r_hi; r++) {
             uint8_t n = oam_row_n[eid][r];
             s->oam_row_n[eid][r] = n;
+            s->oam_row_ui[eid][r] = oam_row_ui[eid][r];
             if (n) memcpy(s->oam_rows[eid][r], oam_rows[eid][r], n);
         }
     }
@@ -6313,7 +6406,7 @@ static void ppu_capture_line_vita(int line) {
             int en1 = (dispcnt & 0x200u) != 0;
             int bx0 = en0 && margin_bg(e, 0);
             int bx1 = en1 && margin_bg(e, 1);
-            int box = (e->sliding || e->rows) && (bx0 || bx1);
+            int box = (e->sliding || e->ui_split) && (bx0 || bx1);
             if (on_screen && e->margin && !e->sel_shift && y == top_box_now && ((en0 && box_bg(e, 0)) || (en1 && box_bg(e, 1))))
                 top_box_now = y + 1;
             if (!box && on_screen && e->margin) {
@@ -6437,7 +6530,7 @@ void video_set_zoom(int rows, int margin) {
  * them; a box across the middle stays. Left in the middle, the boxes covered the room around the party, the view's
  * edges empty. The numbers placed at an actor ("Miss!", damage) stay over it. shown: the view's rows above and below
  * the screen (rows less the guard rows of camera smoothing). */
-static void ui_to_edges(VideoPub *dst, int w, int rows, int shown) {
+static PPU_NOINLINE void ui_to_edges(VideoPub *dst, int w, int rows, int shown) {
     static uint8_t moves[SCREEN_H];
     for (int y = 0; y < SCREEN_H; y++) {
         moves[y] = 0;
@@ -6475,6 +6568,55 @@ static void ui_to_edges(VideoPub *dst, int w, int rows, int shown) {
             at[x] = placed[x];
 #ifndef EGG_VITA
             if (hd_on) dst->hd_ui[(y + rows) * w + x] = (VideoHd){0};
+#endif
+        }
+    }
+}
+
+/* Pixel-perfect 320x180 (rows == 0): clamp UI bands touching y < 6 or y >= 186 inside [6..185] without scaling. */
+static PPU_NOINLINE void ui_clamp_180(VideoPub *dst, int w) {
+    enum { CROP180_Y0 = 6, CROP180_Y1 = 186 };
+    static uint8_t moves[SCREEN_H];
+    for (int y = 0; y < SCREEN_H; y++) {
+        moves[y] = 0;
+        for (int x = 0; x < w && !moves[y]; x++) moves[y] = ui_frame[y * VIDEO_LINE_MAX + x] && !ui_stays[y * VIDEO_LINE_MAX + x];
+    }
+    memset(dst->ui, 0, (size_t)w * SCREEN_H * sizeof *dst->ui);
+#ifndef EGG_VITA
+    if (hd_on) memset(dst->hd_ui, 0, (size_t)w * SCREEN_H * sizeof *dst->hd_ui);
+#endif
+    for (int y0 = 0, y1; y0 < SCREEN_H; y0 = y1) {
+        for (y1 = y0 + 1; y1 < SCREEN_H && moves[y1] == moves[y0]; y1++) {}
+        int dy = !moves[y0] ? 0
+                 : (y0 < CROP180_Y0 && y1 <= SCREEN_H / 2) ? (CROP180_Y0 - y0)
+                 : (y1 > CROP180_Y1 && y0 >= SCREEN_H / 2) ? (CROP180_Y1 - y1)
+                                                           : 0;
+        for (int y = y0; y < y1; y++) {
+            int ty = SDL_clamp(y + dy, 0, SCREEN_H - 1);
+            const EggPx *src = &ui_frame[y * VIDEO_LINE_MAX];
+            const uint8_t *stays = &ui_stays[y * VIDEO_LINE_MAX];
+            EggPx *to = &dst->ui[ty * w], *at = &dst->ui[y * w];
+#ifndef EGG_VITA
+            const VideoHd *hd = &hd_ui[y * VIDEO_LINE_MAX];
+            VideoHd *hd_to = &dst->hd_ui[ty * w], *hd_at = &dst->hd_ui[y * w];
+#endif
+            for (int x = 0; x < w; x++) {
+                if (!src[x]) continue;
+                (stays[x] ? at : to)[x] = src[x];
+#ifndef EGG_VITA
+                if (hd_on) (stays[x] ? hd_at : hd_to)[x] = hd[x];
+#endif
+            }
+        }
+    }
+    for (int y = 0; y < SCREEN_H; y++) {
+        const EggPx *placed = &ui_placed[y * VIDEO_LINE_MAX];
+        EggPx *at = &dst->ui[y * w];
+        for (int x = 0; x < w; x++) {
+            if (!placed[x]) continue;
+            at[x] = placed[x];
+#ifndef EGG_VITA
+            if (hd_on) dst->hd_ui[y * w + x] = (VideoHd){0};
 #endif
         }
     }
@@ -6523,6 +6665,7 @@ void video_end_frame(void) {
         s->w = SCREEN_W + 2 * s->m;
         s->rows = et->rows;
         s->h = SCREEN_H + 2 * s->rows;
+        s->ui_split = et->ui_split;
         s->eb_bg3_hofs = io_get16(eb->io + 0x1Cu);
         s->eb_bg3_vofs = io_get16(eb->io + 0x1Eu);
 
@@ -6589,6 +6732,7 @@ void video_end_frame(void) {
         s->write_idx = pick_write_slot_vita();
         s->ppu_start_ns = __builtin_expect(vita_prof_active, 0) ? SDL_GetTicksNS() : 0u;
         if (nb == 0) {
+            if (s->ui_split) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
             ppu_finish_frame_vita(s);
             sceKernelSetEventFlag(ppu_slot_evf, PPU_EVF_SLOT_FREE(s->slot) | PPU_EVF_PIPE_IDLE);
         } else {
@@ -6631,8 +6775,9 @@ void video_end_frame(void) {
         memcpy(&back->bottom[y * SCREEN_W], &fb[y * VIDEO_LINE_MAX + mb], SCREEN_W * sizeof *back->bottom);
     }
     present_shifted_on = eb->sel_shift && mb == m; /* as wide as the top screen's (the margin read for each) */
-    int main_from;
+    int main_from = SS_FROM_WIDE;
 #ifdef EGG_VITA
+    int main_h_out = h;
     uint64_t ss_t0 = SDL_GetTicksNS();
     if (present_shifted_on) {
         for (int y = 0; y < SCREEN_H; y++) {
@@ -6641,22 +6786,28 @@ void video_end_frame(void) {
     }
     back->main_w = ss_compose_vita(back->main, back->top, back->bottom, ft, VIDEO_LINE_MAX, w, h,
                                    present_shifted_on ? shifted_frame : NULL, VIDEO_LINE_MAX, shifted_sprite,
-                                   &main_from, back->origin, &back->taps, &back->main_stride);
+                                   &main_from, back->origin, &back->taps, &back->main_stride, &main_h_out);
     vita_prof_record_ss_compose((SDL_GetTicksNS() - ss_t0) / 1000u);
     back->from = main_from;
-    back->main_h = main_from == SS_FROM_WIDE ? h : SCREEN_H;
+    back->main_h = main_h_out;
     back->party_on = 0;
     back->still_on = 0;
     back->still_over = 0;
     back->still_x = back->still_y = 0.0f;
-    back->ui_on = rows && back->main_h == h;
-    back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
-    if (back->ui_h == SCREEN_H) {
-        for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
-            memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * sizeof *back->ui);
-        }
+    int ui_crop = !rows && et->ui_split;
+    back->ui_on = (rows || ui_crop) && back->main_h == h;
+    if (ui_crop && back->ui_on) {
+        back->ui_h = SCREEN_H;
+        ui_clamp_180(back, w);
     } else {
-        ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
+        if (back->ui_h == SCREEN_H) {
+            for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
+                memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * sizeof *back->ui);
+            }
+        } else {
+            ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        }
     }
     (void)fb;
 #else
@@ -6679,15 +6830,21 @@ void video_end_frame(void) {
     for (int y = 0; back->still_on && y < h; y++) {
         memcpy(&back->still[y * w], &still_frame[y * VIDEO_LINE_MAX], (size_t)w * 4);
     }
-    back->ui_on = rows && back->main_h == h;
-    back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
-    if (back->ui_h == SCREEN_H) {
-        for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
-            memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * 4);
-            if (hd_on) memcpy(&back->hd_ui[y * w], &hd_ui[y * VIDEO_LINE_MAX], (size_t)w * sizeof *hd_ui);
-        }
+    int ui_crop = !rows && et->ui_split;
+    back->ui_on = (rows || ui_crop) && back->main_h == h;
+    if (ui_crop && back->ui_on) {
+        back->ui_h = SCREEN_H;
+        ui_clamp_180(back, w);
     } else {
-        ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        back->ui_h = back->ui_on && SDL_GetAtomicInt(&ui_edges) ? h : SCREEN_H;
+        if (back->ui_h == SCREEN_H) {
+            for (int y = 0; back->ui_on && y < SCREEN_H; y++) {
+                memcpy(&back->ui[y * w], &ui_frame[y * VIDEO_LINE_MAX], (size_t)w * 4);
+                if (hd_on) memcpy(&back->hd_ui[y * w], &hd_ui[y * VIDEO_LINE_MAX], (size_t)w * sizeof *hd_ui);
+            }
+        } else {
+            ui_to_edges(back, w, rows, SDL_max(rows - (SDL_GetAtomicInt(&party_wanted) ? VIDEO_SLIDE_ROWS : 0), 0));
+        }
     }
     back->hd_on = hd_on;
     if (hd_on) {
@@ -6928,9 +7085,16 @@ void video_state(RtStateIO *s) {
 int video_main_tap(int x, int y, int *bx, int *by) {
     enum { N = SCREEN_W * SCREEN_H, REACH = 10 };
     int got = SS_TAP_NONE;
-    if (!present_lock || !pub_slots[0] || !pub_slots[1] || x < 0 || y < 0 || x >= SCREEN_W || y >= SCREEN_H) return got;
+    if (!present_lock || !pub_slots[0] || !pub_slots[1] || x < 0 || y < 0) return got;
     SDL_LockMutex(present_lock);
     const VideoPub *front = pub_slots[pub_front];
+    const int is320 = front->main_w == 320 && front->main_h == 180;
+    const int mw = is320 ? 320 : SCREEN_W;
+    const int mh = is320 ? 180 : SCREEN_H;
+    if (x >= mw || y >= mh) {
+        SDL_UnlockMutex(present_lock);
+        return got;
+    }
     for (int i = 0; i < front->taps.n; i++) {
         const SsTap *t = &front->taps.tap[i];
         if (x >= t->x0 && x < t->x1 && y >= t->y0 && y < t->y1) {
@@ -6940,28 +7104,35 @@ int video_main_tap(int x, int y, int *bx, int *by) {
             break;
         }
     }
-    if (got == SS_TAP_NONE && front->main_w == SCREEN_W && front->main_h == SCREEN_H) {
+    if (got == SS_TAP_NONE && front->main_w == mw && front->main_h == mh) {
         if (front->from == SS_FROM_BOTTOM) {
-            got = SS_TAP_TOUCH, *bx = x, *by = y;
+            got = SS_TAP_TOUCH;
+            *bx = SDL_clamp(x - (mw - SCREEN_W) / 2, 0, SCREEN_W - 1);
+            *by = SDL_clamp(y, 0, SCREEN_H - 1);
         } else if (front->from == SS_FROM_TOP && !ss_pad_wanted()) {
             /* Nothing of the bottom screen shown, and no pad: the game waits on a touch anywhere ("Touch the Touch
              * Screen or press the A Button", whose last page takes no A): the tap touches the bottom screen's centre. */
             got = SS_TAP_TOUCH, *bx = SCREEN_W / 2, *by = SCREEN_H / 2;
         } else if (front->from == SS_FROM_NONE) {
+#ifdef EGG_VITA
+            const int mstride = front->main_stride > 0 ? front->main_stride : mw;
+#else
+            const int mstride = mw;
+#endif
             /* The nearest pixel taken from the bottom screen, still that colour (not drawn over), within reach: the
              * tap moved as that pixel was (a finger on a label's letters, or between them, touches the button). */
             int best = REACH * REACH + 1;
             for (int dy = -REACH; dy <= REACH; dy++) {
                 int yy = y + dy;
-                if (yy < 0 || yy >= SCREEN_H) continue;
+                if (yy < 0 || yy >= mh) continue;
                 for (int dx = -REACH; dx <= REACH; dx++) {
                     int xx = x + dx, d = dx * dx + dy * dy;
-                    if (xx < 0 || xx >= SCREEN_W || d >= best) continue;
-                    int32_t o = front->origin[yy * SCREEN_W + xx];
+                    if (xx < 0 || xx >= mw || d >= best) continue;
+                    int32_t o = front->origin[yy * mw + xx];
 #ifdef EGG_VITA
-                    if (o < N || ((front->main[yy * SCREEN_W + xx] ^ front->bottom[o - N]) & 0x7FFFu) != 0u) continue;
+                    if (o < N || ((front->main[yy * mstride + xx] ^ front->bottom[o - N]) & 0x7FFFu) != 0u) continue;
 #else
-                    if (o < N || front->main[yy * SCREEN_W + xx] != front->bottom[o - N]) continue;
+                    if (o < N || front->main[yy * mstride + xx] != front->bottom[o - N]) continue;
 #endif
                     best = d;
                     *bx = SDL_clamp((o - N) % SCREEN_W - dx, 0, SCREEN_W - 1);

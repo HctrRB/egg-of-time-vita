@@ -157,12 +157,42 @@ static int number_glyphs(const Source *o, int v, int *g) {
 
 static int item_string(uint16_t id) { return (int)rt_r16(ITEM_BASE + 2u * (uint32_t)(id >> 12)) + (id & 0xFFF); }
 
+static int blit_glyph_2bpp(const Source *o, int g, int x, int y0, int x_lo, int x_hi, int y_lo, int y_hi,
+                           uint8_t *dst, int stride) {
+    int adv = 0;
+    uint8_t native[16][16];
+    int fh = o->font.height < 16 ? o->font.height : 16;
+    if (gfxfont_glyph_native(o->small, g, &adv, native)) {
+        for (int y = 0; y < fh; y++) {
+            int py = y0 + y;
+            if (py < y_lo || py >= y_hi) continue;
+            for (int gx = 0; gx < 16; gx++) {
+                int v = native[y][gx], px = x + gx;
+                if (v && px >= x_lo && px < x_hi) dst[py * stride + px] = (uint8_t)v;
+            }
+        }
+        return adv;
+    }
+    const uint8_t *r = gfx_font_glyph(&o->font, g);
+    if (!r) return 0;
+    int gw = r[1] * 8 / o->font.bpp;
+    for (int y = 0; y < fh; y++) {
+        int py = y0 + y;
+        if (py < y_lo || py >= y_hi) continue;
+        for (int gx = 0; gx < gw; gx++) {
+            int v = gfx_font_px(&o->font, r, gx, y), px = x + gx;
+            if (v && px >= x_lo && px < x_hi) dst[py * stride + px] = (uint8_t)v;
+        }
+    }
+    return r[0];
+}
+
 static int width_of(const Source *o, const int *g, int n) {
     int w = 0;
     for (int k = 0; k < n; k++) {
-        if (g[k] >= GFXFONT_EXTRA) {
-            int adv = 0;
-            if (gfxfont_extra_native(o->small, g[k], &adv, NULL)) w += adv;
+        int adv = 0;
+        if (gfxfont_glyph_native(o->small, g[k], &adv, NULL)) {
+            w += adv;
             continue;
         }
         const uint8_t *r = gfx_font_glyph(&o->font, g[k]);
@@ -174,31 +204,7 @@ static int width_of(const Source *o, const int *g, int n) {
 /* Glyphs g drawn as pixel values (0-3) into a band-sized mask (width w) from (x, y), inside the button's edge. */
 static void glyphs_mask(const Source *o, const int *g, int n, int x, int y0, int w, uint8_t *mask) {
     for (int k = 0; k < n; k++) {
-        if (g[k] >= GFXFONT_EXTRA) {
-            int adv = 0;
-            uint8_t native[16][16];
-            if (!gfxfont_extra_native(o->small, g[k], &adv, native)) continue;
-            int fh = o->font.height < 16 ? o->font.height : 16;
-            for (int y = 0; y < fh; y++) {
-                int py = y0 + y;
-                if (py < GL_GAP + GL_EDGE || py >= GL_GAP + GL_BUTTON_H - GL_EDGE) continue;
-                for (int gx = 0; gx < 16; gx++) {
-                    int v = native[y][gx], px = x + gx;
-                    if (v && px >= GL_EDGE && px < w - GL_EDGE) mask[py * w + px] = (uint8_t)v;
-                }
-            }
-            x += adv;
-            continue;
-        }
-        const uint8_t *r = gfx_font_glyph(&o->font, g[k]);
-        if (!r) continue;
-        for (int y = 0; y < o->font.height; y++)
-            for (int gx = 0; gx < r[1] * 8 / o->font.bpp; gx++) {
-                int v = gfx_font_px(&o->font, r, gx, y), px = x + gx, py = y0 + y;
-                if (v && px >= GL_EDGE && px < w - GL_EDGE && py >= GL_GAP + GL_EDGE && py < GL_GAP + GL_BUTTON_H - GL_EDGE)
-                    mask[py * w + px] = (uint8_t)v;
-            }
-        x += r[0];
+        x += blit_glyph_2bpp(o, g[k], x, y0, GL_EDGE, w - GL_EDGE, GL_GAP + GL_EDGE, GL_GAP + GL_BUTTON_H - GL_EDGE, mask, w);
     }
 }
 
@@ -269,29 +275,7 @@ static int raster_glyph_pts(const Source *o, const int *g, int n, GlPt *pts, int
     memset(tmp, 0, (size_t)fh * GL_RASTER_W);
     int x = 0;
     for (int k = 0; k < n; k++) {
-        if (g[k] >= GFXFONT_EXTRA) {
-            int adv = 0;
-            uint8_t native[16][16];
-            if (!gfxfont_extra_native(o->small, g[k], &adv, native)) continue;
-            for (int y = 0; y < fh; y++) {
-                for (int gx = 0; gx < 16; gx++) {
-                    int v = native[y][gx], px = x + gx;
-                    if (v && px >= 0 && px < GL_RASTER_W) tmp[y * GL_RASTER_W + px] = (uint8_t)v;
-                }
-            }
-            x += adv;
-            continue;
-        }
-        const uint8_t *r = gfx_font_glyph(&o->font, g[k]);
-        if (!r) continue;
-        int gw = r[1] * 8 / o->font.bpp;
-        for (int y = 0; y < fh; y++) {
-            for (int gx = 0; gx < gw; gx++) {
-                int v = gfx_font_px(&o->font, r, gx, y), px = x + gx;
-                if (v && px >= 0 && px < GL_RASTER_W) tmp[y * GL_RASTER_W + px] = (uint8_t)v;
-            }
-        }
-        x += r[0];
+        x += blit_glyph_2bpp(o, g[k], x, 0, 0, GL_RASTER_W, 0, fh, tmp, GL_RASTER_W);
     }
     int count = 0;
     for (int y = 0; y < fh; y++) {
@@ -508,30 +492,7 @@ int gl_text_height(const char *msg, int fs) {
 void gl_text_put(const char *msg, int fs, const int *g, int n, int x, int y, uint8_t *mask, int w, int h) {
     const Source *o = text_source(msg, fs);
     for (int k = 0; o && k < n; k++) {
-        if (g[k] >= GFXFONT_EXTRA) {
-            int adv = 0;
-            uint8_t native[16][16];
-            if (!gfxfont_extra_native(o->small, g[k], &adv, native)) continue;
-            int fh = o->font.height < 16 ? o->font.height : 16;
-            for (int gy = 0; gy < fh; gy++) {
-                int py = y + gy;
-                if (py < 0 || py >= h) continue;
-                for (int gx = 0; gx < 16; gx++) {
-                    int v = native[gy][gx], px = x + gx;
-                    if (v && px >= 0 && px < w) mask[py * w + px] = (uint8_t)v;
-                }
-            }
-            x += adv;
-            continue;
-        }
-        const uint8_t *r = gfx_font_glyph(&o->font, g[k]);
-        if (!r) continue;
-        for (int gy = 0; gy < o->font.height; gy++)
-            for (int gx = 0; gx < r[1] * 8 / o->font.bpp; gx++) {
-                int v = gfx_font_px(&o->font, r, gx, gy), px = x + gx, py = y + gy;
-                if (v && px >= 0 && px < w && py >= 0 && py < h) mask[py * w + px] = (uint8_t)v;
-            }
-        x += r[0];
+        x += blit_glyph_2bpp(o, g[k], x, y, 0, w, 0, h, mask, w);
     }
 }
 

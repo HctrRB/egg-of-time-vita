@@ -2449,7 +2449,8 @@ static int map_panel_shown_px(const uint16_t *bottom) {
 static void pause_hint_px(uint16_t *main_px, int w, int h) {
     static uint32_t hint_strip[VIDEO_LINE_MAX * (UI_FONT_H + 2)];
     const char *hint = ui_text_in(ui_game_language(), "{SELECT} System Settings");
-    int y0 = h - UI_FONT_H - 6;
+    int vis_h = (w == 320 && h == SCREEN_H && video_ui_crop180() && !movie_running()) ? 186 : h;
+    int y0 = vis_h - UI_FONT_H - 6;
     if (w <= 0 || w > VIDEO_LINE_MAX || y0 < 0 || y0 + UI_FONT_H > h) return;
     memset(hint_strip, 0, (size_t)w * (size_t)UI_FONT_H * sizeof(uint32_t));
     ui_draw_text_in(hint_strip, w, hint, (w - ui_text_width(hint)) / 2, 0, 0xFFFFFFFFu);
@@ -2728,17 +2729,26 @@ static int blank_px16(const uint16_t *px) {
 }
 
 static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top, const uint16_t *bottom,
-                               int32_t *origin, SsTaps *taps) {
+                               int32_t *origin, SsTaps *taps, int out_w, int out_h) {
     enum { N = SCREEN_W * SCREEN_H };
+    const int ox = (out_w - SCREEN_W) / 2;
+    const int crop_y = (SCREEN_H - out_h) / 2;
+    const int copy_dy = (out_h == 180) ? -6 : COPYRIGHT_DY;
+    const int menu_y1 = (out_h == 180) ? 148 : MENU_Y1;
+    const int sel_x1 = (out_w == 320) ? (out_w - 6) : SELECT_HINT_X1;
+    const int sel_y1 = (out_h == 180) ? (out_h - 6) : SELECT_HINT_Y1;
     o_taps = taps;
-    memcpy(main_px, top, N * sizeof(uint16_t));
-    if (origin) memset(origin, 0xFF, N * sizeof(int32_t));
+    for (int i = 0; i < out_w * out_h; i++) main_px[i] = EGG_PX_BLACK;
+    for (int y = 0; y < out_h; y++) {
+        memcpy(&main_px[y * out_w + ox], &top[(y + crop_y) * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+    }
+    if (origin) memset(origin, 0xFF, (size_t)out_w * (size_t)out_h * sizeof(int32_t));
     for (int y = COPYRIGHT_Y0; y < COPYRIGHT_Y1; y++) {
-        int dy = y + COPYRIGHT_DY;
-        if (dy < 0 || dy >= SCREEN_H) continue;
+        int dy = y + copy_dy;
+        if (dy < 0 || dy >= out_h) continue;
         const uint16_t *src = &bottom[y * SCREEN_W];
-        uint16_t *dst = &main_px[dy * SCREEN_W];
-        int32_t *orow = origin ? &origin[dy * SCREEN_W] : NULL;
+        uint16_t *dst = &main_px[dy * out_w + ox];
+        int32_t *orow = origin ? &origin[dy * out_w + ox] : NULL;
         for (int x = 0; x < SCREEN_W; x++) {
             if (src[x] & 0x7FFFu) {
                 dst[x] = src[x];
@@ -2747,7 +2757,7 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         }
     }
     if (sc.kind == SCENE_TITLE && rt_r16(sc.obj + TITLE_PHASE) != TITLE_MENU) {
-        add_tap(0, 0, SCREEN_W, SCREEN_H, SS_TAP_TOUCH, SCREEN_W / 2, SCREEN_H / 2);
+        add_tap(0, 0, out_w, out_h, SS_TAP_TOUCH, SCREEN_W / 2, SCREEN_H / 2);
     }
     if (sc.kind == SCENE_TITLE && rt_r16(sc.obj + TITLE_STATE) < TITLE_WAITING) return;
     if (title_waiting(sc)) {
@@ -2762,12 +2772,12 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         const int sh = UI_FONT_H + 2;
         memset(prompt_strip, 0, (size_t)SCREEN_W * (size_t)sh * sizeof(uint32_t));
         ui_draw_text_in(prompt_strip, SCREEN_W, prompt, FREE_CX - ui_text_width(prompt) / 2, 1, BLACK | v << 16 | v << 8 | v);
-        int y0 = FREE_CY - 5;
+        int y0 = FREE_CY - 5 - crop_y;
         for (int r = 0; r < sh; r++) {
             int dy = y0 + r;
-            if (dy < 0 || dy >= SCREEN_H) continue;
+            if (dy < 0 || dy >= out_h) continue;
             const uint32_t *srow = &prompt_strip[r * SCREEN_W];
-            uint16_t *drow = &main_px[dy * SCREEN_W];
+            uint16_t *drow = &main_px[dy * out_w + ox];
             for (int x = 0; x < SCREEN_W; x++) {
                 if ((srow[x] >> 24) >= 128u) drow[x] = egg_abgr_to_px(srow[x]);
             }
@@ -2790,17 +2800,17 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         int x0 = 0, x1 = SCREEN_W - 1;
         while (x0 <= x1 && (src[x0] & 0x7FFFu) == 0u) x0++;
         while (x1 >= x0 && (src[x1] & 0x7FFFu) == 0u) x1--;
-        int ty = y + MENU_Y1 - (last + 1);
-        if (ty < 0 || ty >= SCREEN_H) continue;
-        int dx0 = x0 + MENU_DX;
-        int dx1 = x1 + MENU_DX;
+        int ty = y + menu_y1 - (last + 1);
+        if (ty < 0 || ty >= out_h) continue;
+        int dx0 = x0 + MENU_DX + ox;
+        int dx1 = x1 + MENU_DX + ox;
         if (dx0 < 0) { x0 -= dx0; dx0 = 0; }
-        if (dx1 >= SCREEN_W) { dx1 = SCREEN_W - 1; }
+        if (dx1 >= out_w) { dx1 = out_w - 1; }
         if (dx0 <= dx1) {
             int len = dx1 - dx0 + 1;
-            memcpy(&main_px[ty * SCREEN_W + dx0], &src[x0], (size_t)len * sizeof(uint16_t));
+            memcpy(&main_px[ty * out_w + dx0], &src[x0], (size_t)len * sizeof(uint16_t));
             if (origin) {
-                int32_t *odst = &origin[ty * SCREEN_W + dx0];
+                int32_t *odst = &origin[ty * out_w + dx0];
                 int32_t base = N + y * SCREEN_W + x0;
                 for (int k = 0; k < len; k++) odst[k] = base + k;
             }
@@ -2811,19 +2821,21 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         static uint32_t sel_strip[SCREEN_W * SEL_STRIP_H];
         memset(sel_strip, 0, sizeof sel_strip);
         sysmenu_draw_select_button(sel_strip, SELECT_HINT_X1, SELECT_BUTTON_H + 2);
-        int base_y = SELECT_HINT_Y1 - (SELECT_BUTTON_H + 2);
-        int x_lo = SDL_max(0, SELECT_HINT_X1 - SELECT_BUTTON_W - 4);
-        int x_hi = SDL_min(SCREEN_W, SELECT_HINT_X1 + 2);
+        int sx0 = SELECT_HINT_X1 - SELECT_BUTTON_W;
+        int dx0 = sel_x1 - SELECT_BUTTON_W;
+        int base_y = sel_y1 - (SELECT_BUTTON_H + 2);
         for (int r = 0; r < SEL_STRIP_H; r++) {
             int dy = base_y + r;
-            if (dy < 0 || dy >= SCREEN_H) continue;
+            if (dy < 0 || dy >= out_h) continue;
             const uint32_t *srow = &sel_strip[r * SCREEN_W];
-            uint16_t *drow = &main_px[dy * SCREEN_W];
-            for (int x = x_lo; x < x_hi; x++) {
-                if ((srow[x] >> 24) >= 128u) drow[x] = egg_abgr_to_px(srow[x]);
+            uint16_t *drow = &main_px[dy * out_w];
+            for (int k = -2; k < SELECT_BUTTON_W + 2; k++) {
+                int sx = sx0 + k, dx = dx0 + k;
+                if (sx < 0 || sx >= SCREEN_W || dx < 0 || dx >= out_w) continue;
+                if ((srow[sx] >> 24) >= 128u) drow[dx] = egg_abgr_to_px(srow[sx]);
             }
         }
-        add_tap(SELECT_HINT_X1 - SELECT_BUTTON_W, SELECT_HINT_Y1 - SELECT_BUTTON_H, SELECT_HINT_X1, SELECT_HINT_Y1, SS_TAP_MENU, 0, 0);
+        add_tap(sel_x1 - SELECT_BUTTON_W, sel_y1 - SELECT_BUTTON_H, sel_x1, sel_y1, SS_TAP_MENU, 0, 0);
     }
 }
 
@@ -2998,16 +3010,19 @@ static void compose_menu_px16(uint16_t *main_px, const uint16_t *top, const uint
 
 int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bottom, const uint16_t *wide, int wide_stride,
                     int wide_w, int wide_h, const uint16_t *bottom_shifted, int shifted_stride,
-                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out) {
+                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out,
+                    int *main_h_out) {
     static uint32_t *top32, *bottom32, *main32, *bshift32;
 
     int paused = 0, play = 0, settings = 0;
     Scene sc = ss_prepare_frame(&paused, &play, &settings, taps);
+    const int pp180 = ss_enabled() && video_menu_180() && !movie_running();
     if (play) {
         int map_ok = ss_enabled() && (sc.kind == SCENE_FIELD || sc.kind == SCENE_OVERWORLD) &&
                      !rt_overlay_resident(3) && map_panel_shown_px(bottom);
         SDL_SetAtomicInt(&minimap_rows, map_ok ? video_box_top() : 0);
         *from = SS_FROM_WIDE;
+        if (main_h_out) *main_h_out = wide_h;
         if (main_px == wide && !paused) {
             /* Zero-copy fast path: PPU rendered the top engine directly into back->main. */
             if (main_stride_out) *main_stride_out = wide_stride;
@@ -3022,6 +3037,7 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
         return wide_w;
     }
     if (main_stride_out) *main_stride_out = SCREEN_W;
+    if (main_h_out) *main_h_out = SCREEN_H;
     if (!ss_enabled() || sc.kind == SCENE_OTHER) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_TOP;
@@ -3044,6 +3060,34 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     }
     if (sc.kind == SCENE_LOGOS) {
         SDL_SetAtomicInt(&minimap_rows, 0);
+        if (pp180) {
+            const int ow = 320, oh = 180, ox = 32;
+            for (int i = 0; i < ow * oh; i++) main_px[i] = EGG_PX_BLACK;
+            if (blank_px16(top)) {
+                *from = SS_FROM_BOTTOM;
+                for (int y = 0; y < oh; y++) {
+                    memcpy(&main_px[y * ow + ox], &bottom[(y + 6) * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+                }
+            } else {
+                enum { N = SCREEN_W * SCREEN_H };
+                *from = SS_FROM_NONE;
+                for (int y = 0; y < oh; y++) {
+                    const uint16_t *src = y < 57 ? &top[(y + 57) * SCREEN_W] : &bottom[(y - 21) * SCREEN_W];
+                    memcpy(&main_px[y * ow + ox], src, SCREEN_W * sizeof(uint16_t));
+                    if (origin) {
+                        int32_t *orow = &origin[y * ow];
+                        memset(orow, 0xFF, (size_t)ow * sizeof(int32_t));
+                        if (y >= 57) {
+                            int32_t base = N + (y - 21) * SCREEN_W;
+                            for (int x = 0; x < SCREEN_W; x++) orow[ox + x] = base + x;
+                        }
+                    }
+                }
+            }
+            if (main_stride_out) *main_stride_out = ow;
+            if (main_h_out) *main_h_out = oh;
+            return ow;
+        }
         if (blank_px16(top)) {
             *from = SS_FROM_BOTTOM;
             memcpy(main_px, bottom, SCREEN_W * SCREEN_H * sizeof(uint16_t));
@@ -3069,13 +3113,18 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     if (sc.kind == SCENE_TITLE) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_NONE;
-        compose_title_px16(sc, main_px, top, bottom, origin, taps);
-        return SCREEN_W;
+        const int ow = pp180 ? 320 : SCREEN_W, oh = pp180 ? 180 : SCREEN_H;
+        compose_title_px16(sc, main_px, top, bottom, origin, taps, ow, oh);
+        if (main_stride_out) *main_stride_out = ow;
+        if (main_h_out) *main_h_out = oh;
+        return ow;
     }
     if (sc.kind == SCENE_MENU) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_NONE;
         compose_menu_px16(main_px, top, bottom, origin);
+        if (main_stride_out) *main_stride_out = SCREEN_W;
+        if (main_h_out) *main_h_out = SCREEN_H;
         return SCREEN_W;
     }
 
@@ -3100,8 +3149,24 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     }
     int out_w = ss_compose_scene(sc, paused, play, settings, main32, top32, bottom32, NULL, wide_w, wide_h, bs_ptr,
                                  shifted_sprite, from, origin, NULL, taps);
+    if (pp180 && sc.kind == SCENE_AGES && out_w == 320) {
+        px32_to_16(main_px, main32 + 6 * 320, 320 * 180);
+        if (taps) {
+            int ox = (out_w - SCREEN_W) / 2;
+            for (int i = 0; i < taps->n; i++) {
+                taps->tap[i].x0 = (short)(taps->tap[i].x0 + ox);
+                taps->tap[i].x1 = (short)(taps->tap[i].x1 + ox);
+                taps->tap[i].y0 = (short)SDL_max(0, taps->tap[i].y0 - 6);
+                taps->tap[i].y1 = (short)SDL_min(180, taps->tap[i].y1 - 6);
+            }
+        }
+        if (main_stride_out) *main_stride_out = 320;
+        if (main_h_out) *main_h_out = 180;
+        return 320;
+    }
     px32_to_16(main_px, main32, out_w * SCREEN_H);
     if (main_stride_out) *main_stride_out = out_w;
+    if (main_h_out) *main_h_out = SCREEN_H;
     return out_w;
 }
 #endif

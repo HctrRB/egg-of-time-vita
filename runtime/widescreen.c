@@ -78,6 +78,7 @@ static int holds_cache_valid;
 static int room_rows_cache_valid;
 
 static int field_rows; /* this frame's rows above and below the screen in the field (zoom out), 0 elsewhere */
+static int field_ui_split; /* pixel-perfect 320x180 (rows == 0): separate UI sprites/boxes into ui_frame */
 static int short_room;  /* the room's rows are fewer than the zoomed view's: it is centred, black beyond (ws_room_rows) */
 static int view_x, view_y; /* the view's shift from the camera (the room's ends) for this frame's scroll */
 static int next_x, next_y; /* and for the next frame's, from the camera in RAM */
@@ -1183,7 +1184,7 @@ static void drift_by(uint32_t cell, int32_t x, int32_t y, int32_t *dx, int32_t *
 
 static void game_draw_cell(CPU *cpu) { rt_call_wrapped(cpu, "main", 0x02019fd4u); } /* the original */
 void rt_ws_draw_cell(CPU *cpu) {
-    if ((!field_rows && !next_x && !next_y) || cpu->resume_pc) {
+    if ((!field_rows && !field_ui_split && !next_x && !next_y) || cpu->resume_pc) {
         game_draw_cell(cpu);
         return;
     }
@@ -1263,7 +1264,7 @@ void rt_ws_enter_oam(CPU *cpu) {
         if (col + w[shape][size] > d->r) d->r = col + w[shape][size];
         if (row < d->t) d->t = row;
         if (row + h[shape][size] > d->b) d->b = row + h[shape][size];
-    }    if ((!field_rows && !cell_hud && !cell_world) || !cell_known || cpu->resume_pc) {
+    }    if ((!field_rows && !field_ui_split && !cell_hud && !cell_world) || !cell_known || cpu->resume_pc) {
         game_enter_oam(cpu);
         return;
     }
@@ -1282,13 +1283,13 @@ void rt_ws_enter_oam(CPU *cpu) {
             a1 = (a1 & ~0x1FFu) | ((a1 - (uint32_t)next_x) & 0x1FF);
         }
         if (cell_ui || cell_hud) a1 |= WS_OAM_UI | (cell_world ? WS_OAM_PLACED : 0);
-        else if (real < 0) a1 |= WS_OAM_ABOVE;
-        else if (real >= SCREEN_H + 2 * field_rows) a0 |= 0x200; /* beyond the view: hidden */
+        else if (field_rows && real < 0) a1 |= WS_OAM_ABOVE;
+        else if (field_rows && real >= SCREEN_H + 2 * field_rows) a0 |= 0x200; /* beyond the view: hidden */
         rt_w16(a, (uint16_t)a0);
         rt_w16(a + 2, (uint16_t)a1);
     }
     uint32_t threshold = rt_r32(OAM_PRIORITY_Y);
-    int choose = rt_r8(OAM_PRIORITY_ON), read = y >= 0xC0 ? y - 256 : y;
+    int choose = (field_rows || next_y) && rt_r8(OAM_PRIORITY_ON), read = y >= 0xC0 ? y - 256 : y;
     if (choose) rt_w32(OAM_PRIORITY_Y, (uint32_t)(shown > (int32_t)threshold ? read - 1 : read));
     game_enter_oam(cpu);
     if (choose) rt_w32(OAM_PRIORITY_Y, threshold);
@@ -1974,6 +1975,7 @@ void ws_fill_margins(int margin, int rows, int limit, int limit_rows, int fill, 
     outside_frames = outside ? (outside_frames + outside < OUTSIDE_FRAMES ? outside_frames + outside : OUTSIDE_FRAMES) : 0;
     field_margin = field ? margin : 0;
     field_rows = field ? rows : 0;
+    field_ui_split = field && !rows && margin > 0 && video_ui_crop180();
     if (view_loaded) {
         int origin = ws_sprite_origin();
         view_x = next_x = origin ? (int32_t)rt_r32(G2D_VIEW) / 4096 + origin : 0;

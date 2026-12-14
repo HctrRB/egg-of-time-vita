@@ -305,10 +305,12 @@ static void auto_button(Out *o, int top) {
     add_hit(o, r, BUI_HIT_AUTO, 0, 0, auto_on);
 }
 
+static int bui_list_rows = BUI_LIST_ROWS;
+
 /* A scrolling list's rows: all of them, their pitch, those shown (fixed for a list), the view's height. */
 static int list_rows(const BuiList *l) { return (l->count + l->cols - 1) / l->cols; }
 static int list_pitch(const BuiList *l) { return l->eh + GAP; }
-static int list_shown(const BuiList *l) { (void)l; return BUI_LIST_ROWS; } /* fixed: a tab with fewer leaves room */
+static int list_shown(const BuiList *l) { (void)l; return bui_list_rows; } /* fixed: a tab with fewer leaves room */
 static int list_view_h(const BuiList *l) { return list_shown(l) * list_pitch(l) - GAP; }
 
 /* The header or tabs (Combo: three) in a row above the list at gy, from gx, inside the right margin. */
@@ -467,14 +469,22 @@ int battle_ui_scroll(BuiScroll *s, float *offset, float max, int down, float ly,
 }
 
 void battle_ui_size(int cw, int ch, int zoom_ui, int *w, int *h) {
+    if (!zoom_ui && cw == 320 && ch == 180) {
+        *w = 320;
+        *h = 180;
+        bui_list_rows = 3;
+        return;
+    }
     *w = zoom_ui ? (cw * H + ch / 2) / ch : cw; /* rounded: 4:3 zoomed out the most is 255.5 */
     *h = zoom_ui ? H : ch;
     if (*w < W) *w = W;
     if (*h < H) *h = H;
+    bui_list_rows = BUI_LIST_ROWS;
 }
 
 int battle_ui_compose(uint32_t *layer, int w, int h, const uint32_t *bottom, const BuiList *l, BuiHit *hits, int max_hits,
                       BuiState *state) {
+    bui_list_rows = (h <= 180) ? 3 : BUI_LIST_ROWS;
     for (int i = 0; i < w * h; i++) layer[i] = 0;
     /* While a list is gathered (battle_list.c) the game's chosen entry walks the list, and its tabs light with it
      * (Dual Tech, say): the layer is composed from the bottom screen as it was when the gathering began. */

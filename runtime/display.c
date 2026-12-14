@@ -17,6 +17,7 @@
 #include "controls.h"
 #include "display.h"
 #include "minimap.h"
+#include "movie.h"
 #include "rt.h"
 #include "screen_fit.h"
 #include "single_screen.h"
@@ -58,7 +59,7 @@ static const char *const yesno_names[] = {"no", "yes"};
 static const char *const yesno_labels[] = {"No", "Yes"};
 static const char *const minimap_size_names[] = {"big", "medium", "small"};
 static const char *const minimap_size_labels[] = {"Big", "Medium", "Small"};
-static const float minimap_scales[] = {1.0f / 2.0f, 3.0f / 8.0f, 1.0f / 4.0f};
+static const float minimap_scales[] = {1.0f / 2.0f, 1.0f / 3.0f, 1.0f / 4.0f};
 static const char *const minimap_bg_names[] = {"off", "on", "shadow"};
 static const char *const minimap_bg_labels[] = {"Off", "Parchment", "Shadow"};
 static const char *const filter_names[FILTER_COUNT] = {"pixel", "sharp", "smooth"};
@@ -143,7 +144,7 @@ static int tm_on;
 static BuiHit bui_hits[32];
 static BuiState bui_state;
 static const uint32_t *bui_bottom;
-static int main_w = SCREEN_W, main_h = SCREEN_H;
+static int main_w = SCREEN_W, main_h = SCREEN_H, main_crop_y;
 static int reupload;
 static char ini_path[1024];
 
@@ -341,10 +342,18 @@ static int main_shown(const View *v) { return view_layout(v) == LAYOUT_TOP && !v
 static int wide_view(void) { return ss_enabled() && main_shown(&primary); }
 static int ui_tall(void) { return !SETTING(SET_ZOOM_UI); }
 
+static int pixel_perfect_mode(void) {
+    return wide_view() && SETTING(SET_ASPECT) == ASPECT_16_9 && SETTING(SET_ZOOM) == 0 && !movie_running();
+}
+
+static int menu_180_mode(void) {
+    return wide_view() && SETTING(SET_ASPECT) == ASPECT_16_9 && !movie_running();
+}
+
 static void content_size(const View *v, int *w, int *h) {
     int l = view_layout(v);
     *w = l == LAYOUT_SIDE ? SCREEN_W * 2 : main_shown(v) ? main_w : SCREEN_W;
-    *h = l == LAYOUT_STACKED ? SCREEN_H * 2 : main_shown(v) ? main_h : SCREEN_H;
+    *h = l == LAYOUT_STACKED ? SCREEN_H * 2 : main_shown(v) ? (main_crop_y ? main_h - 2 * main_crop_y : main_h) : SCREEN_H;
 }
 
 static float view_ratio(void) {
@@ -353,6 +362,7 @@ static float view_ratio(void) {
 
 static int wide_margin(void) {
     if (!wide_view()) return 0;
+    if (pixel_perfect_mode()) return 32;
     return SDL_clamp(((int)SDL_lroundf(SCREEN_H * view_ratio()) - SCREEN_W) / 2, 0, WIDE_MARGIN_MAX);
 }
 
@@ -518,6 +528,8 @@ static int upload_minimap(void) {
 
 static void draw_minimap_vita(float ox, float oy, float n) {
     float k = minimap_scale() * n, at = MINIMAP_MARGIN * n;
+    int px_fit = (k >= 1.0f && SDL_fabsf(k - SDL_roundf(k)) < 0.01f);
+    if (px_fit) k = SDL_roundf(k);
     float w = SDL_roundf(SS_MAP_W * k), h = SDL_roundf(SS_MAP_H * k);
     const SDL_Rect *b = &minimap_box;
     if (SETTING(SET_MINIMAP_BG) == MINIMAP_BG_SHADOW && b->w > 0) {
@@ -525,7 +537,7 @@ static void draw_minimap_vita(float ox, float oy, float n) {
         float bw = SDL_roundf((b->x + b->w) * k - bx), bh = SDL_roundf((b->y + b->h) * k - by);
         vita_gxm_draw_rect(ox + at + bx, oy + at + by, bw, bh, 0.0f, 0.0f, 0.0f, MINIMAP_SHADOW_ALPHA);
     }
-    int filter = (k >= 1.0f && k == SDL_floorf(k)) ? VITA_FILTER_PIXEL : VITA_FILTER_BILINEAR;
+    int filter = px_fit ? VITA_FILTER_PIXEL : VITA_FILTER_BILINEAR;
     vita_gxm_draw_plane(VITA_TEX_MINIMAP, 0.0f, 0.0f, (float)SS_MAP_W, (float)SS_MAP_H,
                         ox + at, oy + at, w, h, 1, filter);
 }
@@ -556,8 +568,14 @@ static void battle_ui_frame(const uint32_t *bottom) {
     if (sysmenu_is_open() && layer_rect(&primary, &lx, &ly, &cw, &ch) && menu_rect(&primary, &m)) {
         if (!bui_px) bui_px = SDL_malloc((size_t)VIDEO_LINE_MAX * VIDEO_ROWS_MAX * sizeof(uint32_t));
         if (!bui_px) return;
-        battle_ui_size(cw, ch, SETTING(SET_ZOOM_UI), &bui_w, &bui_h);
-        bui_w = SDL_clamp((int)SDL_lroundf((float)bui_h * m.w / m.h), bui_w, VIDEO_LINE_MAX);
+        if (main_shown(&primary) && SETTING(SET_ASPECT) == ASPECT_16_9 && m.h > 0.0f &&
+            SDL_fabsf(m.w / m.h - 16.0f / 9.0f) < 0.01f) {
+            bui_w = 320;
+            bui_h = 180;
+        } else {
+            battle_ui_size(cw, ch, SETTING(SET_ZOOM_UI), &bui_w, &bui_h);
+            bui_w = SDL_clamp((int)SDL_lroundf((float)bui_h * m.w / m.h), bui_w, VIDEO_LINE_MAX);
+        }
         static int logged_w, logged_h;
         if (bui_w != logged_w || bui_h != logged_h) rt_log("menu layer: %d x %d", bui_w, bui_h), logged_w = bui_w, logged_h = bui_h;
         tm_on = bui_w <= VIDEO_LINE_MAX && bui_h <= VIDEO_ROWS_MAX && tmenu_compose(bui_px, bui_w, bui_h);
@@ -577,7 +595,7 @@ static void battle_ui_frame(const uint32_t *bottom) {
     if (!bui_px) bui_px = SDL_malloc((size_t)VIDEO_LINE_MAX * VIDEO_ROWS_MAX * sizeof(uint32_t));
     if (!bui_px) return;
     content_size(&primary, &cw, &ch);
-    battle_ui_size(cw, ch, SETTING(SET_ZOOM_UI), &bui_w, &bui_h);
+    battle_ui_size(cw, ch, SETTING(SET_ZOOM) ? SETTING(SET_ZOOM_UI) : 0, &bui_w, &bui_h);
     if (bui_w > VIDEO_LINE_MAX || bui_h > VIDEO_ROWS_MAX) return;
     static int logged_w, logged_h;
     if (bui_w != logged_w || bui_h != logged_h) rt_log("battle UI: %d x %d", bui_w, bui_h), logged_w = bui_w, logged_h = bui_h;
@@ -635,7 +653,10 @@ static void draw_vita_ui_bbox(float ox, float oy, float kx, float ky, int x, int
     if (!ui_on || bw <= 0 || bh <= 0) return;
     float src_x = 0.0f, src_y = 0.0f, src_w = 0.0f, src_h = 0.0f;
     float dst_x = 0.0f, dst_y = 0.0f, dst_w = 0.0f, dst_h = 0.0f;
-    if (SETTING(SET_ZOOM_UI)) {
+    if (main_crop_y) {
+        src_x = 0.0f, src_y = 0.0f, src_w = (float)cw, src_h = (float)ch;
+        dst_x = ox + (float)x * kx, dst_y = oy + (float)y * ky, dst_w = (float)cw * kx, dst_h = (float)ch * ky;
+    } else if (SETTING(SET_ZOOM_UI)) {
         float columns = (float)cw * SCREEN_H / (float)ch;
         src_x = ((float)main_w - columns) * 0.5f, src_y = 0.0f, src_w = columns, src_h = (float)SCREEN_H;
         dst_x = ox + (float)x * kx, dst_y = oy + (float)y * ky, dst_w = (float)cw * kx, dst_h = (float)ch * ky;
@@ -665,7 +686,7 @@ static void draw_vita_world_layers(float ox, float oy, float kx, float ky, int c
         int use_main = (screen == 0 && main_shown(&primary));
         int slot = (screen == 1) ? VITA_TEX_BOTTOM : VITA_TEX_MAIN;
         int w = use_main ? main_w : SCREEN_W;
-        int h = use_main ? main_h : SCREEN_H;
+        int h = use_main ? ch : SCREEN_H;
         vita_gxm_draw_plane(slot, 0.0f, 0.0f, (float)w, (float)h,
                             ox + (float)x * kx, oy + (float)y * ky,
                             (float)w * kx, (float)h * ky, 0, draw_filter);
@@ -679,7 +700,8 @@ static void draw_vita_world_layers(float ox, float oy, float kx, float ky, int c
         }
     }
     if (minimap_shown(&primary)) {
-        draw_minimap_vita(ox, oy, main_shown(&primary) ? (ky * (float)ch / (float)SCREEN_H) : ky);
+        float mm_n = (main_shown(&primary) && !main_crop_y) ? (ky * (float)ch / (float)SCREEN_H) : ky;
+        draw_minimap_vita(ox, oy, mm_n);
     }
 }
 
@@ -711,6 +733,8 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
         synthetic_frame_gen = current_frame_gen;
     }
 
+    int pp = pixel_perfect_mode();
+    int menu180 = menu_180_mode();
     int asked_margin = SDL_min(wide_margin(), WIDE_MARGIN_MAX);
     int asked_zoom_rows = 0, asked_zoom_margin = 0;
     video_set_wide_margin(asked_margin);
@@ -724,9 +748,12 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
     video_set_bottom_shown(screen_slot(&primary, 1, &sx, &sy));
     video_set_camera_smoothing(0);
     video_set_ui_edges(ui_tall());
+    video_set_ui_crop180(pp);
+    video_set_menu_180(menu180);
 
     main_w = view->main_w > 0 ? view->main_w : SCREEN_W;
     main_h = view->main_h > 0 ? view->main_h : SCREEN_H;
+    main_crop_y = (pp && main_w == 320 && main_h == SCREEN_H) ? 6 : 0;
     ui_on = view->ui_on && view->ui != NULL;
 
     if (new_frame || reupload) {
@@ -742,7 +769,8 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
         if (main_tex_idx >= 0) {
             const uint16_t *src = (main_tex_idx == 2) ? view->main : view->top;
             int w = (main_tex_idx == 2) ? main_w : SCREEN_W;
-            int h = (main_tex_idx == 2) ? main_h : SCREEN_H;
+            int crop_y = (main_tex_idx == 2) ? main_crop_y : 0;
+            int h = (main_tex_idx == 2) ? (main_h - 2 * crop_y) : SCREEN_H;
             int src_stride = (main_tex_idx == 2)
                                  ? (view->main_stride > 0 ? view->main_stride : main_w)
                                  : SCREEN_W;
@@ -754,7 +782,8 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
                        primary.uploaded_ren_gen[main_tex_idx] != renderer_gen;
             primary.plane_visible[main_tex_idx] = 1;
             if (need && src) {
-                vita_gxm_upload_u1555_strided(VITA_TEX_MAIN, src, w, h, src_stride, color);
+                vita_gxm_upload_u1555_strided(VITA_TEX_MAIN, src + (size_t)crop_y * (size_t)src_stride, w, h,
+                                              src_stride, color);
                 primary.uploaded_gen[main_tex_idx] = current_frame_gen;
                 primary.uploaded_w[main_tex_idx] = w;
                 primary.uploaded_h[main_tex_idx] = h;
@@ -791,7 +820,7 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
         }
 
         if (ui_on && shown[2]) {
-            int uh = view->ui_h > 0 ? view->ui_h : (ui_tall() ? main_h : SCREEN_H);
+            int uh = main_crop_y ? (SCREEN_H - 2 * main_crop_y) : (view->ui_h > 0 ? view->ui_h : (ui_tall() ? main_h : SCREEN_H));
             int need = !primary.plane_visible[5] || reupload ||
                        primary.uploaded_gen[5] != current_frame_gen ||
                        primary.uploaded_w[5] != main_w ||
@@ -801,10 +830,11 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
             primary.plane_visible[5] = 1;
             if (need) {
                 int x0, y0, x1, y1;
-                vita_find_ui_bbox(view->ui, main_w, uh, &x0, &y0, &x1, &y1);
+                const uint16_t *ui_base = view->ui + (size_t)main_crop_y * (size_t)main_w;
+                vita_find_ui_bbox(ui_base, main_w, uh, &x0, &y0, &x1, &y1);
                 if (x1 >= x0 && y1 >= y0) {
                     ui_bx = x0, ui_by = y0, ui_bw = x1 - x0 + 1, ui_bh = y1 - y0 + 1;
-                    vita_gxm_upload_u1555(VITA_TEX_UI, view->ui + (size_t)y0 * (size_t)main_w, main_w, ui_bh, color);
+                    vita_gxm_upload_u1555(VITA_TEX_UI, ui_base + (size_t)y0 * (size_t)main_w, main_w, ui_bh, color);
                     vita_prof_record_upload(VITA_PLANE_UI, (uint64_t)main_w * (uint64_t)ui_bh * 2u);
                 } else {
                     ui_bw = ui_bh = 0;
@@ -850,7 +880,11 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
     uint64_t interval_us = (do_prof && last_present_start_ns) ? (pres_t0 - last_present_start_ns) / 1000u : 0u;
     if (do_prof) last_present_start_ns = pres_t0;
 
-    int use_sharp = (vfilter == VITA_FILTER_SHARP) && vita_gxm_begin_offscreen(cw * 2, ch * 2);
+    float kx = dest.w / (float)cw, ky = dest.h / (float)ch;
+    int exact_int = (SDL_fabsf(kx - SDL_roundf(kx)) < 0.001f) &&
+                    (SDL_fabsf(ky - SDL_roundf(ky)) < 0.001f) &&
+                    (kx >= 1.0f && ky >= 1.0f);
+    int use_sharp = !exact_int && (vfilter == VITA_FILTER_SHARP) && vita_gxm_begin_offscreen(cw * 2, ch * 2);
     if (use_sharp) {
         draw_vita_world_layers(0.0f, 0.0f, 2.0f, 2.0f, cw, ch, VITA_FILTER_PIXEL, ui_bx, ui_by, ui_bw, ui_bh);
         vita_gxm_end_offscreen();
@@ -861,7 +895,7 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
         int draw_f = (vfilter == VITA_FILTER_BILINEAR) ? VITA_FILTER_BILINEAR : VITA_FILTER_PIXEL;
         vita_gxm_begin_frame(1);
         draw_black_margins(dest);
-        draw_vita_world_layers(dest.x, dest.y, dest.w / (float)cw, dest.h / (float)ch, cw, ch, draw_f, ui_bx, ui_by, ui_bw, ui_bh);
+        draw_vita_world_layers(dest.x, dest.y, kx, ky, cw, ch, draw_f, ui_bx, ui_by, ui_bw, ui_bh);
     }
 
     SDL_FRect m;
@@ -1050,7 +1084,13 @@ int display_screen_point(float wx, float wy, int screen, int *x, int *y) {
     if (!vita_unproject(d, (SDL_FRect){0, 0, (float)cw, (float)ch}, wx, wy, &ux, &uy)) return 0;
     float cx = ux - sx, cy = uy - sy;
     if (screen == 0 && main_shown(&primary)) {
-        cx -= (float)(cw - SCREEN_W) / 2.0f, cy -= (float)(ch - SCREEN_H) / 2.0f;
+        if (main_w == 320 && main_h == 180) {
+            if (cx < 0 || cy < 0 || cx >= 320 || cy >= 180) return 0;
+            *x = (int)cx, *y = (int)cy;
+            return 1;
+        }
+        cx -= (float)(cw - SCREEN_W) / 2.0f;
+        cy += main_crop_y ? (float)main_crop_y : -(float)(ch - SCREEN_H) / 2.0f;
     }
     if (cx < 0 || cy < 0 || cx >= SCREEN_W || cy >= SCREEN_H) return 0;
     *x = (int)cx, *y = (int)cy;
@@ -1062,8 +1102,13 @@ int display_window_point(int screen, int x, int y, float *wx, float *wy) {
     if (!screen_slot(&primary, screen, &sx, &sy)) return 0;
     content_size(&primary, &cw, &ch);
     SDL_FRect d = dest_rect(&primary);
-    if (wx) *wx = d.x + (x + sx + 0.5f) * d.w / cw;
-    if (wy) *wy = d.y + (y + sy + 0.5f) * d.h / ch;
+    float fx = (float)(x + sx) + 0.5f, fy = (float)(y + sy) + 0.5f;
+    if (screen == 0 && main_shown(&primary) && main_crop_y) {
+        fx += (float)(cw - SCREEN_W) * 0.5f;
+        fy -= (float)main_crop_y;
+    }
+    if (wx) *wx = d.x + fx * d.w / cw;
+    if (wy) *wy = d.y + fy * d.h / ch;
     return 1;
 }
 
