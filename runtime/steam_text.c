@@ -268,6 +268,9 @@ static void decide(void) {
     }
     for (int f = 0; f < 2; f++) {
         for (uint32_t k = 0; k < KEYS; k++) codes[f][k] = best[f][k] >= (k < 0x10000 ? 2u : 1u) && best[f][k] * 10 >= total[f][k] * 9 ? code[f][k] : 0;
+        for (uint32_t k = 0x80; k < 0x10000; k++) {
+            if (codes[f][k]) gfxfont_set_char(f, (int)codes[f][k] - 1, k);
+        }
     }
     free(best), free(total), free(code);
 }
@@ -425,9 +428,13 @@ static int learn(void) {
 static void load_fonts(const char *lang) {
     static const struct { const char *lang, *file; } by_lang[] = {
         {"ja", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
+        {"ja", "ux0:data/eggoftime/fonts/NotoSansJP-Regular.ttf"},
         {"ko", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
+        {"ko", "ux0:data/eggoftime/fonts/NotoSansKR-Regular.ttf"},
         {"zh-Hans", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
+        {"zh-Hans", "ux0:data/eggoftime/fonts/NotoSansSC-Regular.ttf"},
         {"zh-Hant", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
+        {"zh-Hant", "ux0:data/eggoftime/fonts/NotoSansTC-Regular.ttf"},
         {"", "ux0:data/eggoftime/fonts/font.ttf"},
         {"", "ux0:data/eggoftime/fonts/NotoSans-Regular.ttf"},
         {"", "ux0:data/eggoftime/fonts/DejaVuSans.ttf"},
@@ -440,7 +447,7 @@ static void load_fonts(const char *lang) {
             int again = 0;
             for (size_t k = 0; k < i; k++) again |= !strcmp(by_lang[k].file, by_lang[i].file) && !strcmp(by_lang[k].lang, lang);
             if (pass && again) continue;
-            gfxfont_fallback(by_lang[i].file);
+            if (gfxfont_fallback_lang(by_lang[i].file, lang) && !pass) break;
         }
     }
 }

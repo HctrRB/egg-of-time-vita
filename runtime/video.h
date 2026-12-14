@@ -146,6 +146,8 @@ int video_copy_frame(uint32_t *top, uint32_t *bottom, uint32_t *main, int *main_
 void video_set_ui_edges(int on);
 void video_set_ui_crop180(int on);
 int video_ui_crop180(void);
+void video_set_menu_180(int on);
+int video_menu_180(void);
 /* Camera smoothing on: the field's camera-following sprites get the party layer (any thread). */
 void video_set_camera_smoothing(int on);
 /* Serial of the latest frame; also how far the field camera moved since the previous frame (pixels; 0 outside

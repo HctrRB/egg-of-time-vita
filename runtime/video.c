@@ -277,6 +277,7 @@ static uint8_t ui_stays[VIDEO_LINE_MAX * SCREEN_H]; /* the UI pixel is a number 
 static EggPx ui_placed[VIDEO_LINE_MAX * SCREEN_H];
 static SDL_AtomicInt ui_edges; /* video_set_ui_edges */
 static SDL_AtomicInt ui_crop180; /* video_set_ui_crop180 */
+static SDL_AtomicInt menu_180; /* video_set_menu_180 */
 static SDL_Mutex *present_lock;
 static uint64_t present_serial;
 static int camera_known, camera_x, camera_y; /* the field camera at the last frame */
@@ -295,6 +296,7 @@ static uint32_t still_frame[VIDEO_LINE_MAX * VIDEO_ROWS_MAX]; /* still layer of 
 #endif
 static uint8_t oam_rows[2][VIDEO_ROWS_MAX][128];
 static uint8_t oam_row_n[2][VIDEO_ROWS_MAX];
+static uint8_t oam_row_ui[2][VIDEO_ROWS_MAX];
 
 /* HD graphics mods (gfx_mod.c): while HD tiles are loaded, each pixel also records where its colour came from
  * (VideoHd), so the display can draw it again from the HD art. A layer pixel's source is its tile (looked up by
@@ -1787,6 +1789,8 @@ void video_set_camera_smoothing(int on) { SDL_SetAtomicInt(&party_wanted, on); }
 void video_set_ui_edges(int on) { SDL_SetAtomicInt(&ui_edges, on); }
 void video_set_ui_crop180(int on) { SDL_SetAtomicInt(&ui_crop180, on ? 1 : 0); }
 int video_ui_crop180(void) { return SDL_GetAtomicInt(&ui_crop180); }
+void video_set_menu_180(int on) { SDL_SetAtomicInt(&menu_180, on ? 1 : 0); }
+int video_menu_180(void) { return SDL_GetAtomicInt(&menu_180); }
 
 /* ---- composition ---- */
 
@@ -2658,6 +2662,7 @@ struct PpuFrameSnap {
     int room_bld_seen[2];
     uint8_t oam_rows[2][VIDEO_ROWS_MAX][128];
     uint8_t oam_row_n[2][VIDEO_ROWS_MAX];
+    uint8_t oam_row_ui[2][VIDEO_ROWS_MAX];
     int a_top, m, mb, w, rows, h, ui_split;
     uint16_t eb_bg3_hofs, eb_bg3_vofs;
     int frame_dx, frame_dy, frame_cut;
@@ -2727,6 +2732,9 @@ static const uint8_t *ppu_oam_row_ptr(const Engine *e, int row_idx, int *n_out) 
     }
     *n_out = (int)oam_row_n[e->id][row_idx];
     return oam_rows[e->id][row_idx];
+}
+static inline int ppu_oam_row_has_ui(const Engine *e, int row_idx) {
+    return e->snap ? e->snap->oam_row_ui[e->id][row_idx] : oam_row_ui[e->id][row_idx];
 }
 #endif
 
@@ -3162,7 +3170,11 @@ static void engine_frame_start(Engine *e) {
             e->ref_x[i] -= e->rows * (int16_t)reg16(e, 0x22 + 0x10 * i);
             e->ref_y[i] -= e->rows * (int16_t)reg16(e, 0x26 + 0x10 * i);
         }
+#ifdef EGG_VITA
+        if (e->ui_split && !ppu_started) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
+#else
         if (e->ui_split) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
+#endif
 #ifndef EGG_VITA
         if (e->ui_split && hd_on) memset(hd_ui, 0, sizeof hd_ui);
 #endif
@@ -3357,7 +3369,10 @@ static void engine_frame_start(Engine *e) {
     }
     int y_lo = SDL_max(e->draw_y0, -e->rows), y_hi = SDL_min(e->draw_y1, SCREEN_H - 1 + e->rows);
     if (y_lo <= y_hi) {
-        for (int y = y_lo; y <= y_hi; y++) oam_row_n[e->id][y + e->rows] = 0;
+        for (int y = y_lo; y <= y_hi; y++) {
+            oam_row_n[e->id][y + e->rows] = 0;
+            oam_row_ui[e->id][y + e->rows] = 0;
+        }
         for (int i = 0; i < 128; i++) {
             uint16_t a0 = oam16(e, (uint32_t)i * 8u), a1 = oam16(e, (uint32_t)i * 8u + 2u);
             int affine = a0 & 0x100;
@@ -3366,9 +3381,11 @@ static void engine_frame_start(Engine *e) {
             if (shape == 3) continue;
             int bh = obj_h[shape][size];
             if (affine && (a0 & 0x200)) bh *= 2;
+            int winsp = ((a0 >> 10) & 3) == 2;
             int ui = e->ui_split && !affine && (a1 & WS_OAM_UI) ? (a1 & WS_OAM_PLACED ? 2 : 1) : 0;
             int above = ui == 2 && (a0 & 0xFF) >= SCREEN_H;
             if (above) ui = 0;
+            int has_ui = ui && !winsp;
             int spans[3][2], n_spans = 0;
             if (above) {
                 int oy = (a0 & 0xFF) - 256;
@@ -3402,6 +3419,7 @@ static void engine_frame_start(Engine *e) {
                     uint8_t cnt = oam_row_n[e->id][r];
                     oam_rows[e->id][r][cnt] = (uint8_t)i;
                     oam_row_n[e->id][r] = (uint8_t)(cnt + 1);
+                    if (has_ui) oam_row_ui[e->id][r] = 1;
                 }
             }
         }
@@ -3761,7 +3779,6 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
     int vy = c->vy;
     int in_w0y = c->in_w0y;
     int in_w1y = c->in_w1y;
-    int objs = c->objs;
     int is3d = c->is3d;
     int evy = c->evy;
     int margin_kept = c->margin_kept;
@@ -3775,6 +3792,10 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
     uint32_t ui_h = c->ui_h;
     uint16_t backdrop = c->backdrop;
     const ObjLine *o = c->o;
+    const int has_obj = o->any_obj;
+    const int has_win = o->any_win;
+    int objs = c->objs && has_obj;
+    const int winobj_on = winobj && has_win;
     const int16_t *ext0 = c->ext0;
     const int16_t *ext1 = c->ext1;
     VideoHd *hd = c->hd;
@@ -3804,6 +3825,14 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
         int wx = SDL_clamp(x - m, 0, SCREEN_W - 1), side = x - m != wx || line_side;
         /* a text box pixel (the party layer keeps it) */
         int still = still_box && x - m == wx && (((still_box & 1) && (bgline[0][x] & OPAQUE)) || ((still_box & 2) && (bgline[1][x] & OPAQUE)));
+#ifdef EGG_VITA
+        if (pass == 2 && !e->clouds && !still &&
+            (!has_obj || (!((o->color[x] & OPAQUE) && o->ui[x]) && !(o->placed[x] & OPAQUE)))) {
+            dst[x] = 0;
+            ui_stays[y * VIDEO_LINE_MAX + x] = 0;
+            continue;
+        }
+#endif
         int beyond = pass != 2 && e->room_clip && (x - m < e->room_x0 || x - m >= e->room_x1 || (e->rows && (y < e->room_y0 || y >= e->room_y1)));
         const int *pr = prio[side];
         uint16_t bldcnt = bld[side][0];
@@ -3819,26 +3848,26 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
             int uy0 = win0 && in_range(y, w0v >> 8, w0v & 0xFF), uy1 = win1 && in_range(y, w1v >> 8, w1v & 0xFF);
             if (uy0 && in_range(wx, (uint16_t)ui_h >> 8, ui_h & 0xFF)) ctl = winin & 0x3F;
             else if (uy1 && in_range(wx, ui_h >> 24, (ui_h >> 16) & 0xFF)) ctl = (winin >> 8) & 0x3F;
-            else if (winobj && o->win[x]) ctl = (winout >> 8) & 0x3F;
+            else if (winobj_on && o->win[x]) ctl = (winout >> 8) & 0x3F;
             else if (win0 || win1 || winobj) ctl = winout & 0x3F;
         } else if (e->ring && (ring_row || vx != vwx)) {
             int in = 0;
             for (int k = 0; k < ring_n; k++) in |= vx >= ring_sp[k][0] && vx < ring_sp[k][1];
             ctl = in ? winin & 0x3F
                      : e->ring_wins == 1 && in_w1y && in_window(vx, vwx, w1h, ext1) ? (winin >> 8) & 0x3F
-                     : winobj && o->win[x] ? (winout >> 8) & 0x3F
+                     : winobj_on && o->win[x] ? (winout >> 8) & 0x3F
                                            : winout & 0x3F;
         } else if (ray_row && (win0 || win1 || winobj) && !(vy < e->band_top ? e->rays_up : e->rays_down)) {
-            ctl = winobj && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F; /* the effect ended above, below */
+            ctl = winobj_on && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F; /* the effect ended above, below */
         } else if (ray_row && (win0 || win1 || winobj)) {
             int end = vy >= e->band_top;
             int in0 = win0 && (e->rays & 1 ? vx >= ray_sp[0][0] && vx < ray_sp[0][1] : in_w0y && in_tail(e, 0, end, vy, vx));
             int in1 = win1 && (e->rays & 2 ? vx >= ray_sp[1][0] && vx < ray_sp[1][1] : in_w1y && in_tail(e, 1, end, vy, vx));
-            ctl = in0 ? winin & 0x3F : in1 ? (winin >> 8) & 0x3F : winobj && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F;
+            ctl = in0 ? winin & 0x3F : in1 ? (winin >> 8) & 0x3F : winobj_on && o->win[x] ? (winout >> 8) & 0x3F : winout & 0x3F;
         } else if (win0 || win1 || winobj) {
             if (in_w0y && in_window(vx, vwx, w0h, ext0)) ctl = winin & 0x3F;
             else if (in_w1y && in_window(vx, vwx, w1h, ext1)) ctl = (winin >> 8) & 0x3F;
-            else if (winobj && o->win[x]) ctl = (winout >> 8) & 0x3F;
+            else if (winobj_on && o->win[x]) ctl = (winout >> 8) & 0x3F;
             else ctl = winout & 0x3F;
         }
         /* A radial picture stretched to the view (bg_radial) shows the windows the game set on it stretched with
@@ -3980,8 +4009,8 @@ static PPU_NOINLINE void mix_strip_slow(const MixCtx *c, MixAcc *acc, int x0, in
         /* With the world map's clouds a layer of their own, a UI sprite (a place name) is over them, as itself. */
         int ui_top = pass == 2 && e->clouds && sprite_shows && dst[x] && (o->ui[x] || front) && (o->color[x] & OPAQUE);
         if (ui_top) dst[x] = to_px(o->color[x] & 0x7FFF);
-        if (pass == 2) ui_stays[y * VIDEO_LINE_MAX + x] = dst[x] && !still && (o->ui[x] == 2 || front);
-        if (pass == 2 && (o->placed[x] & OPAQUE) && (ctl & 0x10) && !ui_stays[y * VIDEO_LINE_MAX + x]) /* covered */
+        if (pass == 2) ui_stays[y * VIDEO_LINE_MAX + x] = dst[x] && !still && ((has_obj && o->ui[x] == 2) || front);
+        if (pass == 2 && has_obj && (o->placed[x] & OPAQUE) && (ctl & 0x10) && !ui_stays[y * VIDEO_LINE_MAX + x]) /* covered */
             ui_placed[y * VIDEO_LINE_MAX + x] = to_px(o->placed[x] & 0x7FFF);
         if (!pass && !side && !margin_kept && (wx < SIDE_COLS || wx >= SCREEN_W - SIDE_COLS)) { /* what the screen shows of each BG (repeat_bgs) */
             if (layer[0] < 4) acc->shown |= (uint8_t)(1 << layer[0]);
@@ -4044,7 +4073,7 @@ static void mix_strip(void *ctx, int worker, int chunk, int x0, int x1) {
     const ObjLine *const o = c->o;
 
     int fast_ok = !c->pass && (!c->winobj || !o->any_win) && !c->ring_row && !c->ray_row &&
-                  !c->still_box && !c->box && !c->ui_own && !e->sel_shift &&
+                  !c->still_box && !c->ui_own && !e->sel_shift &&
                   !e->party && !e->clouds && (!e->track_top || !e->panel_ui) && !e->still_bgs &&
                   !e->radial_bgs;
 #ifndef EGG_VITA
@@ -4137,7 +4166,7 @@ static void mix_strip(void *ctx, int worker, int chunk, int x0, int x1) {
         uint8_t cut_mask = 0;
         if (beyond && !e->repeat_bgs) {
             for (int l = 0; l < 6; l++) {
-                int solid = l < 4 && ((e->solid_bgs >> l) & 1);
+                int solid = l < 4 && (((l < 2 && !c->pass && (c->box >> l & 1) ? e->frame_solid : e->solid_bgs) >> l) & 1);
                 int first_l = (bldcnt >> l) & 1;
                 int tint = solid && (ctl & 0x20u) && first_l && effect == 1;
                 if (!(l < 4 && (((c->own_bgs | e->radial_bgs) >> l) & 1) && !tint)) cut_mask |= (uint8_t)(1u << l);
@@ -4524,6 +4553,15 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
 #endif
 
     int disp_mode = (dispcnt >> 16) & (e->id ? 1 : 3);
+#ifdef EGG_VITA
+    const int clear_ui_row = (ps != NULL) && e->ui_split && on_screen;
+#define CLEAR_UI_ROW_FULL()                                                                                          \
+    do {                                                                                                             \
+        memset(&ui_frame[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_frame);                                  \
+        memset(&ui_stays[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_stays);                                  \
+        memset(&ui_placed[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_placed);                                \
+    } while (0)
+#endif
     if (disp_mode == 0 || (dispcnt & 0x80)) {
         const EggPx white =
 #ifdef EGG_VITA
@@ -4532,6 +4570,9 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             0xFFFFFFFFu;
 #endif
         for (int x = 0; x < width; x++) out[x] = white;
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
     if (disp_mode == 2) { /* VRAM display: LCDC bank as a 15-bit bitmap */
@@ -4540,10 +4581,16 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             int sx = x - m;
             out[x] = sx < 0 || sx >= SCREEN_W ? EGG_PX_BLACK : to_px(vr16(bank, 0x1FFFF, ((uint32_t)ly * 256 + sx) * 2));
         }
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
     if (disp_mode == 3) {
         for (int x = 0; x < width; x++) out[x] = EGG_PX_BLACK; /* main memory display: not emulated */
+#ifdef EGG_VITA
+        if (clear_ui_row) CLEAR_UI_ROW_FULL();
+#endif
         goto advance;
     }
 
@@ -4747,16 +4794,22 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
             }
         }
         int ui_line = 0;
+        int row_has_ui = 0;
         if (e->ui_split && on_screen) {
-            if (objs_any) {
+            row_has_ui = objs_any && (e->party || ppu_oam_row_has_ui(e, y + e->rows));
+            if (row_has_ui) {
                 objline_clear_ex(ol_ui, width, (dispcnt & 0x8000u) != 0, 1);
                 PROF_E(e, PROF_OBJS, render_objs(e, y, dispcnt, ol_ui, 0, 0, 0, 1));
                 ui_line = box || memchr(ol_ui->ui, 1, (size_t)width) || memchr(ol_ui->ui, 2, (size_t)width);
             } else {
-                ol_ui->any_obj = ol_ui->any_alpha = ol_ui->any_win = 0;
                 ui_line = box;
             }
         }
+        if (clear_ui_row) {
+            if (!ui_line) CLEAR_UI_ROW_FULL();
+            else memset(&ui_placed[y * VIDEO_LINE_MAX], 0, (size_t)width * sizeof *ui_placed);
+        }
+#undef CLEAR_UI_ROW_FULL
 #else
         if (objs || (dispcnt & 0x8000)) PROF_E(e, PROF_OBJS, render_objs(e, y, dispcnt, ol, e->party, 0, 1, 1));
         if (e->obj_stretch) stretch_objs(e, ol);
@@ -4874,7 +4927,11 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         int ui_own = pass == 2 && on_screen; /* the UI layer: its own line's windows (see ctl below) */
         uint32_t ui_h = w_ext_on ? w_lines[y] : (uint32_t)w1h << 16 | w0h;
 #endif
+#ifdef EGG_VITA
+        const ObjLine *o = pass == 2 ? (row_has_ui ? ol_ui : ol) : pass ? ol_all : ol;
+#else
         const ObjLine *o = pass == 2 ? ol_ui : pass ? ol_all : ol;
+#endif
 #ifndef EGG_VITA
         EggPx *dst = pass == 2 ? &ui_frame[y * VIDEO_LINE_MAX] : !pass ? out : e->sel_shift ? &shifted_frame[y * VIDEO_LINE_MAX] : &party_frame[FROW(e, y)];
         VideoHd *hd = !hd_on ? NULL : pass == 2 ? &hd_ui[y * VIDEO_LINE_MAX] : !pass ? hd_row : e->sel_shift ? NULL : &hd_party[FROW(e, y)];
@@ -4908,7 +4965,24 @@ static PPU_NOINLINE void render_engine_line(Engine *e, int y, EggPx *out) {
         int still_box = pass == 2 || !e->ui_split ? box : 0; /* the box's BGs whose pixels are still (see still below) */
         MixAcc acc[STRIPS_CHUNKS_MAX] = {{0}};
         MixCtx mc = {.e = e, .m = m, .y = y, .pass = pass, .line_side = line_side, .still_box = still_box, .box = box, .ui_own = ui_own, .win0 = win0, .win1 = win1, .winobj = winobj, .ring_row = ring_row, .ring_n = ring_n, .ray_row = ray_row, .vy = vy, .in_w0y = in_w0y, .in_w1y = in_w1y, .objs = objs, .is3d = is3d, .evy = evy, .margin_kept = margin_kept, .own_bgs = own_bgs, .w0v = w0v, .w1v = w1v, .winin = winin, .winout = winout, .w0h = w0h, .w1h = w1h, .ui_h = ui_h, .backdrop = backdrop, .o = o, .ext0 = ext0, .ext1 = ext1, .hd = hd, .a3d = a3d, .dst = dst, .enabled = enabled, .evas = evas, .evbs = evbs, .effects = effects, .prio = prio, .bld = bld, .order = order, .order_prio = order_prio, .orders = orders, .ring_sp = ring_sp, .ray_sp = ray_sp, .src = src, .bgline = bgline, .under = under, .bghd = bghd, .acc = acc};
-        strips_run(e->id, mix_strip, &mc, e->draw_x0 + m, e->draw_x1 + m);
+        int strip_x0 = e->draw_x0 + m, strip_x1 = e->draw_x1 + m;
+#ifdef EGG_VITA
+        if (pass == 2 && !row_has_ui && !e->clouds) {
+            int nx0 = SDL_max(strip_x0, m);
+            int nx1 = SDL_min(strip_x1, m + SCREEN_W);
+            if (nx0 > strip_x0) {
+                memset(&dst[strip_x0], 0, (size_t)(nx0 - strip_x0) * sizeof *dst);
+                memset(&ui_stays[y * VIDEO_LINE_MAX + strip_x0], 0, (size_t)(nx0 - strip_x0));
+            }
+            if (strip_x1 > nx1 && nx1 >= strip_x0) {
+                memset(&dst[nx1], 0, (size_t)(strip_x1 - nx1) * sizeof *dst);
+                memset(&ui_stays[y * VIDEO_LINE_MAX + nx1], 0, (size_t)(strip_x1 - nx1));
+            }
+            strip_x0 = nx0;
+            strip_x1 = nx1;
+        }
+#endif
+        if (strip_x0 < strip_x1) strips_run(e->id, mix_strip, &mc, strip_x0, strip_x1);
         for (int k = 0; k < STRIPS_CHUNKS_MAX; k++) { /* in column order, as one thread adds them up */
             e->shown_now |= acc[k].shown;
             if (acc[k].marker_seen) {
@@ -5311,7 +5385,11 @@ static void render_engine_line_ref(Engine *e, int y, uint32_t *out) {
         if (!pass && !box && on_screen && m) room_bld[e->id][0] = bld[0][0], room_bld[e->id][1] = bld[0][1], room_bld_seen[e->id] = 1;
         int ui_own = pass == 2 && on_screen; /* the UI layer: its own line's windows (see ctl below) */
         uint32_t ui_h = win_ext_on ? win_lines[y] : (uint32_t)w1h << 16 | w0h;
+#ifdef EGG_VITA
+        const ObjLine *o = pass == 2 ? (row_has_ui ? ol_ui : ol) : pass ? ol_all : ol;
+#else
         const ObjLine *o = pass == 2 ? ol_ui : pass ? ol_all : ol;
+#endif
 #ifndef EGG_VITA
         EggPx *dst = pass == 2 ? &ui_frame[y * VIDEO_LINE_MAX] : !pass ? out : e->sel_shift ? &shifted_frame[y * VIDEO_LINE_MAX] : &party_frame[FROW(e, y)];
         VideoHd *hd = !hd_on ? NULL : pass == 2 ? &hd_ui[y * VIDEO_LINE_MAX] : !pass ? hd_row : e->sel_shift ? NULL : &hd_party[FROW(e, y)];
@@ -6258,6 +6336,7 @@ static void ppu_begin_frame_vita(void) {
         for (int r = r_lo; r <= r_hi; r++) {
             uint8_t n = oam_row_n[eid][r];
             s->oam_row_n[eid][r] = n;
+            s->oam_row_ui[eid][r] = oam_row_ui[eid][r];
             if (n) memcpy(s->oam_rows[eid][r], oam_rows[eid][r], n);
         }
     }
@@ -6653,6 +6732,7 @@ void video_end_frame(void) {
         s->write_idx = pick_write_slot_vita();
         s->ppu_start_ns = __builtin_expect(vita_prof_active, 0) ? SDL_GetTicksNS() : 0u;
         if (nb == 0) {
+            if (s->ui_split) memset(ui_frame, 0, sizeof ui_frame), memset(ui_stays, 0, sizeof ui_stays), memset(ui_placed, 0, sizeof ui_placed);
             ppu_finish_frame_vita(s);
             sceKernelSetEventFlag(ppu_slot_evf, PPU_EVF_SLOT_FREE(s->slot) | PPU_EVF_PIPE_IDLE);
         } else {

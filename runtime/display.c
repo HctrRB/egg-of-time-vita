@@ -346,6 +346,10 @@ static int pixel_perfect_mode(void) {
     return wide_view() && SETTING(SET_ASPECT) == ASPECT_16_9 && SETTING(SET_ZOOM) == 0 && !movie_running();
 }
 
+static int menu_180_mode(void) {
+    return wide_view() && SETTING(SET_ASPECT) == ASPECT_16_9 && !movie_running();
+}
+
 static void content_size(const View *v, int *w, int *h) {
     int l = view_layout(v);
     *w = l == LAYOUT_SIDE ? SCREEN_W * 2 : main_shown(v) ? main_w : SCREEN_W;
@@ -730,6 +734,7 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
     }
 
     int pp = pixel_perfect_mode();
+    int menu180 = menu_180_mode();
     int asked_margin = SDL_min(wide_margin(), WIDE_MARGIN_MAX);
     int asked_zoom_rows = 0, asked_zoom_margin = 0;
     video_set_wide_margin(asked_margin);
@@ -744,6 +749,7 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
     video_set_camera_smoothing(0);
     video_set_ui_edges(ui_tall());
     video_set_ui_crop180(pp);
+    video_set_menu_180(menu180);
 
     main_w = view->main_w > 0 ? view->main_w : SCREEN_W;
     main_h = view->main_h > 0 ? view->main_h : SCREEN_H;

@@ -16,6 +16,7 @@
 #include "gfx_font.h"
 #include "gfx_rom.h"
 #include "rt.h"
+#include "ui_font.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
@@ -38,6 +39,7 @@
 typedef struct Glyph {
     uint32_t gen;                         /* built for this generation of its font (0: not yet) */
     int adv;
+    uint8_t valid;
     uint8_t native[HEIGHT_MAX][GLYPH_W];  /* pixel values 0-3 */
 } Glyph;
 
@@ -45,7 +47,8 @@ typedef struct Font {
     char path[128];
     int height, count, cell_w;
     uint16_t ascii[128];
-    uint32_t *chars;                      /* by glyph: a character, 0 none */
+    uint32_t *chars;                      /* by glyph: Unicode code point, 0 none */
+    uint8_t *rom_adv;                     /* original advance width from ROM font */
     Glyph *glyphs;
     uint32_t gen, data;                   /* data: the font file in RAM */
     int small;                            /* 1 for msg/small/msgcmn.fnt */
@@ -75,6 +78,30 @@ static SDL_Mutex *get_extra_lock(void) {
     return extra_lock;
 }
 
+static void register_eur_chars(Font *f) {
+    typedef struct Map { uint16_t g; uint32_t cp; } Map;
+    static const Map eur_big[] = {
+        {25, 0x00E9}, {59, 0x00E8}, {60, 0x00E0}, {64, 0x00EA}, {74, 0x00E2},
+        {78, 0x00C9}, {79, 0x00F4}, {84, 0x00E7}, {87, 0x00EE}, {92, 0x00F9},
+        {95, 0x00C2}, {97, 0x0153}, {99, 0x00FB}, {100, 0x00AB}, {101, 0x00BB},
+        {103, 0x00B0}, {104, 0x00C0}, {105, 0x00C7}, {108, 0x00B2}, {109, 0x00EF},
+        {115, 0x00CA}, {116, 0x00D4}, {119, 0x0152}, {124, 0x00ED}, {129, 0x00FA},
+        {136, 0x00F6}, {143, 0x00B3},
+    };
+    static const Map eur_small[] = {
+        {24, 0x00E9}, {52, 0x00E8}, {56, 0x00C9}, {60, 0x00B2}, {69, 0x00E0},
+        {70, 0x00EA}, {77, 0x0152}, {83, 0x00E7}, {84, 0x00E2}, {85, 0x00EE},
+        {88, 0x0153}, {89, 0x00F4}, {92, 0x00EF}, {93, 0x00C2}, {95, 0x00F9},
+        {96, 0x00F6}, {97, 0x00C7}, {99, 0x00B3},
+    };
+    if (rt_rom.code[3] != 'P') return;
+    const Map *m = f->small ? eur_small : eur_big;
+    size_t n = f->small ? SDL_arraysize(eur_small) : SDL_arraysize(eur_big);
+    for (size_t i = 0; i < n; i++) {
+        if ((int)m[i].g < f->count && !f->chars[m[i].g]) f->chars[m[i].g] = m[i].cp;
+    }
+}
+
 static Font *font_for(const char *path) {
     for (int i = 0; i < font_count; i++) {
         if (!strcmp(fonts[i].path, path)) return &fonts[i];
@@ -92,32 +119,201 @@ static Font *font_for(const char *path) {
         f->height = gf.height, f->count = gf.count, f->cell_w = gf.cell_w;
         f->gen = 1;
         f->chars = calloc((size_t)gf.count, sizeof *f->chars);
+        f->rom_adv = calloc((size_t)gf.count, sizeof *f->rom_adv);
         f->glyphs = calloc((size_t)gf.count, sizeof *f->glyphs);
+        for (int g = 0; g < gf.count; g++) {
+            const uint8_t *gr = gfx_font_glyph(&gf, g);
+            if (gr) f->rom_adv[g] = gr[0];
+        }
         for (int c = 0; c < 128; c++) f->ascii[c] = (uint16_t)gfx_le16(gf.data + 12 + c * 2);
         for (int c = 32; c < 127; c++) {
             if (f->ascii[c] < gf.count && !f->chars[f->ascii[c]]) f->chars[f->ascii[c]] = (uint32_t)c;
         }
+        register_eur_chars(f);
     }
     gfx_close(&b);
     return f;
 }
 
-int gfxfont_fallback(const char *file) {
-    size_t n;
-    void *data = face_count < FACES ? SDL_LoadFile(file, &n) : NULL;
-    if (!data) return 0;
+static void fonts_ensure_locked(void) {
+    if (font_count >= 2) return;
+    if (!gfx_find("msg/big/msgcmn.fnt")) gfx_list_files();
+    font_for("msg/big/msgcmn.fnt");
+    font_for("msg/small/msgcmn.fnt");
+}
+
+static int ascii_icmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return ca - cb;
+    }
+    return 0;
+}
+
+static int is_ascii_alpha(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int has_ci_substr(const char *s, const char *needle) {
+    size_t n = strlen(needle);
+    for (const char *p = s; *p; p++) {
+        if (strlen(p) >= n && ascii_icmp(p, needle, n) == 0) return 1;
+    }
+    return 0;
+}
+
+static int has_region_tag(const char *s, const char *tag) {
+    size_t n = strlen(tag);
+    for (const char *p = s; *p; p++) {
+        if (strlen(p) < n || ascii_icmp(p, tag, n) != 0) continue;
+        int ok_prev = (p == s) || !is_ascii_alpha(p[-1]) || (p - s >= 3 && ascii_icmp(p - 3, "cjk", 3) == 0);
+        int ok_next = !is_ascii_alpha(p[n]);
+        if (ok_prev && ok_next) return 1;
+    }
+    return 0;
+}
+
+static void read_face_name(const stbtt_fontinfo *info, char *out, size_t cap) {
+    static const int name_ids[] = {6, 4, 1};
+    out[0] = '\0';
+    for (size_t i = 0; i < SDL_arraysize(name_ids); i++) {
+        int len = 0;
+        const char *s = stbtt_GetFontNameString(info, &len, 3, 1, 0x0409, name_ids[i]);
+        if (s && len >= 2) {
+            size_t o = 0;
+            for (int k = 1; k < len && o + 1 < cap; k += 2) {
+                unsigned char hi = (unsigned char)s[k - 1], lo = (unsigned char)s[k];
+                if (!hi && lo >= 0x20 && lo < 0x7F) out[o++] = (char)lo;
+            }
+            out[o] = '\0';
+            if (o > 0) return;
+        }
+        s = stbtt_GetFontNameString(info, &len, 1, 0, 0, name_ids[i]);
+        if (s && len > 0) {
+            size_t o = 0;
+            for (int k = 0; k < len && o + 1 < cap; k++) {
+                unsigned char c = (unsigned char)s[k];
+                if (c >= 0x20 && c < 0x7F) out[o++] = (char)c;
+            }
+            out[o] = '\0';
+            if (o > 0) return;
+        }
+    }
+}
+
+static int face_matches_lang(const char *name, const char *lang) {
+    if (!name || !*name || !lang || !*lang) return 0;
+    if (!strcmp(lang, "zh-Hant"))
+        return has_region_tag(name, "tc") || has_ci_substr(name, "hant") ||
+               has_ci_substr(name, "jhenghei") || has_ci_substr(name, "mingliu");
+    if (!strcmp(lang, "zh-Hans"))
+        return has_region_tag(name, "sc") || has_ci_substr(name, "hans") ||
+               has_ci_substr(name, "yahei") || has_ci_substr(name, "simsun");
+    if (!strcmp(lang, "ko"))
+        return has_region_tag(name, "kr") || has_ci_substr(name, "malgun") || has_ci_substr(name, "dotum");
+    if (!strcmp(lang, "ja"))
+        return has_region_tag(name, "jp") || has_ci_substr(name, "yugothic") || has_ci_substr(name, "msgothic");
+    return 0;
+}
+
+static int pick_ttc_index(const uint8_t *data, size_t size, const char *lang, int *nfonts_out, char *name_out,
+                          size_t name_cap) {
+    int n = size >= 12u ? stbtt_GetNumberOfFonts(data) : 0;
+    if (nfonts_out) *nfonts_out = n;
+    name_out[0] = '\0';
+    if (n <= 1) {
+        stbtt_fontinfo info;
+        int off0 = n == 1 ? stbtt_GetFontOffsetForIndex(data, 0) : -1;
+        if (off0 >= 0 && (size_t)off0 + 12u <= size && stbtt_InitFont(&info, data, off0)) {
+            read_face_name(&info, name_out, name_cap);
+        }
+        return 0;
+    }
+    for (int pass = 0; pass < 2 && lang && *lang; pass++) {
+        for (int i = 0; i < n; i++) {
+            int off = stbtt_GetFontOffsetForIndex(data, i);
+            stbtt_fontinfo info;
+            if (off < 0 || (size_t)off + 12u > size || !stbtt_InitFont(&info, data, off)) continue;
+            char nm[128];
+            read_face_name(&info, nm, sizeof nm);
+            if (!pass && has_ci_substr(nm, "mono")) continue;
+            if (face_matches_lang(nm, lang)) {
+                snprintf(name_out, name_cap, "%s", nm);
+                return i;
+            }
+        }
+    }
+    stbtt_fontinfo info;
+    int off0 = stbtt_GetFontOffsetForIndex(data, 0);
+    if (off0 >= 0 && (size_t)off0 + 12u <= size && stbtt_InitFont(&info, data, off0)) {
+        read_face_name(&info, name_out, name_cap);
+    }
+    return 0;
+}
+
+static int sfnt_typo_metrics(const uint8_t *data, size_t size, int fontstart, int *ta_out, int *td_out) {
+    if (fontstart < 0 || (size_t)fontstart + 12u > size) return 0;
+    const uint8_t *hdr = data + fontstart;
+    uint32_t nt = (uint32_t)(hdr[4] << 8 | hdr[5]);
+    if ((size_t)fontstart + 12u + nt * 16u > size) return 0;
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint8_t *rec = hdr + 12 + i * 16u;
+        if (memcmp(rec, "OS/2", 4) != 0) continue;
+        uint32_t off = ((uint32_t)rec[8] << 24) | ((uint32_t)rec[9] << 16) | ((uint32_t)rec[10] << 8) | rec[11];
+        uint32_t len = ((uint32_t)rec[12] << 24) | ((uint32_t)rec[13] << 16) | ((uint32_t)rec[14] << 8) | rec[15];
+        if (len < 72u || (uint64_t)off + 72u > size) return 0;
+        const uint8_t *os2 = data + off;
+        *ta_out = (int)(int16_t)(os2[68] << 8 | os2[69]);
+        *td_out = (int)(int16_t)(os2[70] << 8 | os2[71]);
+        return 1;
+    }
+    return 0;
+}
+
+int gfxfont_fallback_lang(const char *file, const char *lang) {
+    if (!file || !*file || face_count >= FACES) return 0;
+    size_t n = 0;
+    void *data = SDL_LoadFile(file, &n);
+    if (!data) {
+        rt_log("font: cannot open %s (%s)", file, SDL_GetError());
+        return 0;
+    }
     Face *fc = &faces[face_count];
-    int at = stbtt_GetFontOffsetForIndex(data, 0), gap;
-    if (at < 0 || !stbtt_InitFont(&fc->info, data, at)) {
+    int nfonts = 0;
+    char face_name[128];
+    int idx = pick_ttc_index((const uint8_t *)data, n, lang, &nfonts, face_name, sizeof face_name);
+    int at = n >= 12u ? stbtt_GetFontOffsetForIndex(data, idx) : -1, gap = 0;
+    if (at < 0 || (size_t)at + 12u > n || !stbtt_InitFont(&fc->info, data, at)) {
+        rt_log("font: invalid TTF/TTC %s (face %d/%d)", file, idx, nfonts);
         SDL_free(data);
         return 0;
     }
     fc->data = data;
     stbtt_GetFontVMetrics(&fc->info, &fc->ascent, &fc->descent, &gap);
+    float em_scale = stbtt_ScaleForMappingEmToPixels(&fc->info, 1.0f);
+    int upem = em_scale > 0.0f ? (int)lroundf(1.0f / em_scale) : 1000;
+    if (upem <= 0) upem = 1000;
+    /* CJK fonts (e.g. Noto Sans CJK) often pad hhea ascent-descent to ~1.45*em; normalize to OS/2 typo box. */
+    int ta = 0, td = 0;
+    if (sfnt_typo_metrics((const uint8_t *)data, n, at, &ta, &td) && ta > td &&
+        (fc->ascent - fc->descent) > (upem * 120) / 100 && (ta - td) < (fc->ascent - fc->descent)) {
+        fc->ascent = ta;
+        fc->descent = td;
+    }
+    if (fc->ascent - fc->descent > (upem * 130) / 100) {
+        fc->ascent = (upem * 88) / 100;
+        fc->descent = -(upem - fc->ascent);
+    }
     if (fc->ascent <= fc->descent) fc->ascent = fc->descent + 1;
     face_count++;
+    rt_log("font: loaded %s (face %d/%d: %s, span=%d, upem=%d)", file, idx, nfonts,
+           face_name[0] ? face_name : "default", fc->ascent - fc->descent, upem);
     return 1;
 }
+
+int gfxfont_fallback(const char *file) { return gfxfont_fallback_lang(file, NULL); }
 
 /* Fixed glyph number for character c so text in RAM / save states stays deterministic across sessions. */
 static int extra_number(uint32_t c) {
@@ -133,87 +329,156 @@ static Glyph *extra_for(Font *f, int g) {
     return extra_glyph(f, f->extra_of[c] - 1);
 }
 
-/* Built-in pixel bitmap fallback for Spanish/German/Italian/French accented glyphs when no TTF face is loaded
- * (essential on PS Vita where no system TTF directory exists). */
-typedef struct BuiltinGlyph { uint32_t cp; const char *rows[8]; } BuiltinGlyph;
-static const BuiltinGlyph builtin_extra_glyphs[] = {
-    {0x00A1, {".#.", "...", ".#.", ".#.", ".#.", ".#.", ".#.", "..."}}, /* ¡ */
-    {0x00AA, {".##.", "#..#", ".###", "....", "####", "....", "....", "...."}}, /* ª */
-    {0x00B1, {"....", "..#.", ".###", "..#.", "....", ".###", "....", "...."}}, /* ± */
-    {0x00B4, {"..#.", ".#..", "....", "....", "....", "....", "....", "...."}}, /* ´ */
-    {0x00BA, {".##.", "#..#", ".##.", "....", "####", "....", "....", "...."}}, /* º */
-    {0x00BF, {"...", ".#.", "...", ".#.", "#..", "#.#", ".##", "..."}}, /* ¿ */
-    {0x00C0, {".#..", "..#.", ".##.", "#..#", "####", "#..#", "#..#", "...."}}, /* À */
-    {0x00C1, {"..#.", ".#..", ".##.", "#..#", "####", "#..#", "#..#", "...."}}, /* Á */
-    {0x00C4, {"#..#", "....", ".##.", "#..#", "####", "#..#", "#..#", "...."}}, /* Ä */
-    {0x00C8, {".#..", "..#.", "####", "#...", "###.", "#...", "####", "...."}}, /* È */
-    {0x00C9, {"..#.", ".#..", "####", "#...", "###.", "#...", "####", "...."}}, /* É */
-    {0x00CC, {"#..", ".#.", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Ì */
-    {0x00CD, {"..#", ".#.", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Í */
-    {0x00D1, {".##.", "....", "#..#", "##.#", "#.##", "#..#", "#..#", "...."}}, /* Ñ */
-    {0x00D2, {".#..", "..#.", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ò */
-    {0x00D3, {"..#.", ".#..", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ó */
-    {0x00D6, {"#..#", "....", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ö */
-    {0x00D9, {".#..", "..#.", "#..#", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ù */
-    {0x00DA, {"..#.", ".#..", "#..#", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ú */
-    {0x00DC, {"#..#", "....", "#..#", "#..#", "#..#", "#..#", ".##.", "...."}}, /* Ü */
-    {0x00DF, {".##.", "#..#", "#.#.", "#..#", "#..#", "#..#", "#.#.", "...."}}, /* ß */
-    {0x00E0, {".#..", "..#.", ".###", "...#", ".###", "#..#", ".###", "...."}}, /* à */
-    {0x00E1, {"..#.", ".#..", ".###", "...#", ".###", "#..#", ".###", "...."}}, /* á */
-    {0x00E2, {".##.", "#..#", ".###", "...#", ".###", "#..#", ".###", "...."}}, /* â */
-    {0x00E4, {"#..#", "....", ".###", "...#", ".###", "#..#", ".###", "...."}}, /* ä */
-    {0x00E7, {"....", "....", ".###", "#...", "#...", ".###", "..#.", ".##."}}, /* ç */
-    {0x00E8, {".#..", "..#.", ".##.", "#..#", "####", "#...", ".###", "...."}}, /* è */
-    {0x00E9, {"..#.", ".#..", ".##.", "#..#", "####", "#...", ".###", "...."}}, /* é */
-    {0x00EA, {".##.", "#..#", ".##.", "#..#", "####", "#...", ".###", "...."}}, /* ê */
-    {0x00EC, {"#.", ".#", "#.", "#.", "#.", "#.", "#.", ".."}}, /* ì */
-    {0x00ED, {".#", "#.", ".#", ".#", ".#", ".#", ".#", ".."}}, /* í */
-    {0x00F1, {".#.#", "#.#.", "###.", "#..#", "#..#", "#..#", "#..#", "...."}}, /* ñ */
-    {0x00F2, {".#..", "..#.", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* ò */
-    {0x00F3, {"..#.", ".#..", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* ó */
-    {0x00F4, {".##.", "#..#", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* ô */
-    {0x00F6, {"#..#", "....", ".##.", "#..#", "#..#", "#..#", ".##.", "...."}}, /* ö */
-    {0x00F9, {".#..", "..#.", "#..#", "#..#", "#..#", "#..#", ".###", "...."}}, /* ù */
-    {0x00FA, {"..#.", ".#..", "#..#", "#..#", "#..#", "#..#", ".###", "...."}}, /* ú */
-    {0x00FC, {"#..#", "....", "#..#", "#..#", "#..#", "#..#", ".###", "...."}}, /* ü */
-    {0x2013, {"....", "....", "....", "####", "....", "....", "....", "...."}}, /* – */
-    {0x2014, {".....", ".....", ".....", "#####", ".....", ".....", ".....", "....."}}, /* — */
-    {0x2018, {".#", "#.", "#.", "..", "..", "..", "..", ".."}}, /* ‘ */
-    {0x2019, {"#.", "#.", ".#", "..", "..", "..", "..", ".."}}, /* ’ */
-    {0x201A, {"..", "..", "..", "..", "..", "#.", "#.", ".#"}}, /* ‚ */
-    {0x201C, {".#.#", "#.#.", "#.#.", "....", "....", "....", "....", "...."}}, /* “ */
-    {0x201D, {"#.#.", "#.#.", ".#.#", "....", "....", "....", "....", "...."}}, /* ” */
-    {0x201E, {"....", "....", "....", "....", "....", "#.#.", "#.#.", ".#.#"}}, /* „ */
+/* Crisp 1bpp glyph overrides modeled on ui_font.c (SELECT reference) with width <= ROM advance. */
+typedef struct CrispGlyph { uint32_t cp; const char *rows[UI_FONT_H]; } CrispGlyph;
+
+static const CrispGlyph big_tight_glyphs[] = {
+    {'/', {"..#", "..#", ".#.", ".#.", ".#.", "#..", "#..", "..."}},
+    {'?', {"##.", "..#", "..#", ".#.", ".#.", "...", ".#.", "..."}},
+    {'_', {"...", "...", "...", "...", "...", "...", "...", "###"}},
+    {0x00BF, {"...", ".#.", "...", ".#.", "#..", "#.#", ".#.", "..."}}, /* ¿ */
 };
 
-static const BuiltinGlyph *find_builtin_extra(uint32_t cp) {
-    for (size_t i = 0; i < SDL_arraysize(builtin_extra_glyphs); i++) {
-        if (builtin_extra_glyphs[i].cp == cp) return &builtin_extra_glyphs[i];
+static const CrispGlyph small_tight_glyphs[] = {
+    {' ', {".", ".", ".", ".", ".", ".", ".", "."}},
+    {'"', {"#.#", "#.#", "...", "...", "...", "...", "...", "..."}},
+    {'/', {"..#", "..#", ".#.", ".#.", ".#.", "#..", "#..", "..."}},
+    {'?', {"##.", "..#", ".#.", ".#.", "...", "...", ".#.", "..."}},
+    {'_', {"...", "...", "...", "...", "...", "...", "...", "###"}},
+    {'A', {".#.", "#.#", "#.#", "###", "#.#", "#.#", "#.#", "..."}},
+    {'B', {"##.", "#.#", "#.#", "##.", "#.#", "#.#", "##.", "..."}},
+    {'C', {".##", "#..", "#..", "#..", "#..", "#..", ".##", "..."}},
+    {'D', {"##.", "#.#", "#.#", "#.#", "#.#", "#.#", "##.", "..."}},
+    {'E', {"###", "#..", "#..", "##.", "#..", "#..", "###", "..."}},
+    {'F', {"###", "#..", "#..", "##.", "#..", "#..", "#..", "..."}},
+    {'G', {".##", "#..", "#..", "#.#", "#.#", "#.#", ".##", "..."}},
+    {'H', {"#.#", "#.#", "#.#", "###", "#.#", "#.#", "#.#", "..."}},
+    {'J', {"..#", "..#", "..#", "..#", "#.#", "#.#", ".#.", "..."}},
+    {'K', {"#.#", "#.#", "##.", "#..", "##.", "#.#", "#.#", "..."}},
+    {'L', {"#..", "#..", "#..", "#..", "#..", "#..", "###", "..."}},
+    {'O', {".#.", "#.#", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}},
+    {'P', {"##.", "#.#", "#.#", "##.", "#..", "#..", "#..", "..."}},
+    {'Q', {".#.", "#.#", "#.#", "#.#", "#.#", "##.", ".##", "..."}},
+    {'R', {"##.", "#.#", "#.#", "##.", "#.#", "#.#", "#.#", "..."}},
+    {'S', {".##", "#..", "#..", ".#.", "..#", "..#", "##.", "..."}},
+    {'U', {"#.#", "#.#", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}},
+    {'V', {"#.#", "#.#", "#.#", "#.#", "#.#", ".#.", ".#.", "..."}},
+    {'X', {"#.#", "#.#", "#.#", ".#.", "#.#", "#.#", "#.#", "..."}},
+    {'Z', {"###", "..#", "..#", ".#.", "#..", "#..", "###", "..."}},
+    {'a', {"...", "...", ".##", "..#", ".##", "#.#", ".##", "..."}},
+    {'b', {"#..", "#..", "##.", "#.#", "#.#", "#.#", "##.", "..."}},
+    {'d', {"..#", "..#", ".##", "#.#", "#.#", "#.#", ".##", "..."}},
+    {'e', {"...", "...", ".#.", "#.#", "###", "#..", ".##", "..."}},
+    {'g', {"...", "...", ".##", "#.#", "#.#", ".##", "..#", "##."}},
+    {'h', {"#..", "#..", "##.", "#.#", "#.#", "#.#", "#.#", "..."}},
+    {'n', {"...", "...", "##.", "#.#", "#.#", "#.#", "#.#", "..."}},
+    {'o', {"...", "...", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}},
+    {'p', {"...", "...", "##.", "#.#", "#.#", "##.", "#..", "#.."}},
+    {'q', {"...", "...", ".##", "#.#", "#.#", ".##", "..#", "..#"}},
+    {'r', {"..", "..", "##", "#.", "#.", "#.", "#.", ".."}},
+    {'s', {"...", "...", ".##", "#..", ".#.", "..#", "##.", "..."}},
+    {'u', {"...", "...", "#.#", "#.#", "#.#", "#.#", ".##", "..."}},
+    {'y', {"...", "...", "#.#", "#.#", "#.#", ".##", "..#", "##."}},
+    {'z', {"...", "...", "###", "..#", ".#.", "#..", "###", "..."}},
+    {0x00BF, {"...", ".#.", "...", ".#.", "#..", "#.#", ".#.", "..."}}, /* ¿ */
+    {0x00C0, {"#..", ".#.", ".#.", "#.#", "###", "#.#", "#.#", "..."}}, /* À */
+    {0x00C1, {"..#", ".#.", ".#.", "#.#", "###", "#.#", "#.#", "..."}}, /* Á */
+    {0x00C2, {".#.", "#.#", ".#.", "#.#", "###", "#.#", "#.#", "..."}}, /* Â */
+    {0x00C4, {"#.#", "...", ".#.", "#.#", "###", "#.#", "#.#", "..."}}, /* Ä */
+    {0x00C7, {".##", "#..", "#..", "#..", "#..", "#..", ".##", ".#."}}, /* Ç */
+    {0x00C8, {"#..", ".#.", "###", "#..", "##.", "#..", "###", "..."}}, /* È */
+    {0x00C9, {"..#", ".#.", "###", "#..", "##.", "#..", "###", "..."}}, /* É */
+    {0x00CA, {".#.", "#.#", "###", "#..", "##.", "#..", "###", "..."}}, /* Ê */
+    {0x00CB, {"#.#", "...", "###", "#..", "##.", "#..", "###", "..."}}, /* Ë */
+    {0x00CC, {"#..", ".#.", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Ì */
+    {0x00CD, {"..#", ".#.", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Í */
+    {0x00CE, {".#.", "#.#", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Î */
+    {0x00CF, {"#.#", "...", "###", ".#.", ".#.", ".#.", "###", "..."}}, /* Ï */
+    {0x00D1, {"###", "...", "#.#", "###", "#.#", "#.#", "#.#", "..."}}, /* Ñ */
+    {0x00D2, {"#..", ".#.", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ò */
+    {0x00D3, {"..#", ".#.", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ó */
+    {0x00D4, {".#.", "#.#", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ô */
+    {0x00D6, {"#.#", "...", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ö */
+    {0x00D9, {"#..", ".#.", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ù */
+    {0x00DA, {"..#", ".#.", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ú */
+    {0x00DB, {".#.", "#.#", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Û */
+    {0x00DC, {"#.#", "...", "#.#", "#.#", "#.#", "#.#", ".#.", "..."}}, /* Ü */
+    {0x00DF, {".#.", "#.#", "#.#", "#.#", "#.#", "#.#", "#..", "..."}}, /* ß */
+    {0x00E0, {"#..", ".#.", ".##", "..#", ".##", "#.#", ".##", "..."}}, /* à */
+    {0x00E1, {"..#", ".#.", ".##", "..#", ".##", "#.#", ".##", "..."}}, /* á */
+    {0x00E2, {".#.", "#.#", ".##", "..#", ".##", "#.#", ".##", "..."}}, /* â */
+    {0x00E4, {"#.#", "...", ".##", "..#", ".##", "#.#", ".##", "..."}}, /* ä */
+    {0x00E7, {"...", "...", ".##", "#..", "#..", "#..", ".##", ".#."}}, /* ç */
+    {0x00E8, {"#..", ".#.", ".#.", "#.#", "###", "#..", ".##", "..."}}, /* è */
+    {0x00E9, {"..#", ".#.", ".#.", "#.#", "###", "#..", ".##", "..."}}, /* é */
+    {0x00EA, {".#.", "#.#", ".#.", "#.#", "###", "#..", ".##", "..."}}, /* ê */
+    {0x00EB, {"#.#", "...", ".#.", "#.#", "###", "#..", ".##", "..."}}, /* ë */
+    {0x00F1, {"###", "...", "##.", "#.#", "#.#", "#.#", "#.#", "..."}}, /* ñ */
+    {0x00F2, {"#..", ".#.", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* ò */
+    {0x00F3, {"..#", ".#.", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* ó */
+    {0x00F4, {".#.", "#.#", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* ô */
+    {0x00F6, {"#.#", "...", ".#.", "#.#", "#.#", "#.#", ".#.", "..."}}, /* ö */
+    {0x00F9, {"#..", ".#.", "#.#", "#.#", "#.#", "#.#", ".##", "..."}}, /* ù */
+    {0x00FA, {"..#", ".#.", "#.#", "#.#", "#.#", "#.#", ".##", "..."}}, /* ú */
+    {0x00FB, {".#.", "#.#", "#.#", "#.#", "#.#", "#.#", ".##", "..."}}, /* û */
+    {0x00FC, {"#.#", "...", "#.#", "#.#", "#.#", "#.#", ".##", "..."}}, /* ü */
+    {0x0152, {".####", "#.#..", "#.###", "#.#..", ".####", ".....", ".....", "....."}}, /* Œ */
+    {0x0153, {".....", ".....", ".##.#", "#.#.#", "#.###", "#.#..", ".##.#", "....."}}, /* œ */
+    {0x00AB, {"...", "...", ".#.", "#.#", ".#.", "...", "...", "..."}}, /* « */
+    {0x00BB, {"...", "...", "#.#", ".#.", "#.#", "...", "...", "..."}}, /* » */
+    {0x00AA, {".##", "..#", ".##", "#.#", ".##", "...", "###", "..."}}, /* ª */
+    {0x2013, {"...", "...", "...", "###", "...", "...", "...", "..."}}, /* – */
+    {0x2014, {"....", "....", "....", "####", "....", "....", "....", "...."}}, /* — */
+    {0x201C, {"#.#", "#.#", "...", "...", "...", "...", "...", "..."}}, /* “ */
+    {0x201D, {"#.#", "#.#", "...", "...", "...", "...", "...", "..."}}, /* ” */
+    {0x201E, {"...", "...", "...", "...", "...", "#.#", "#.#", "..."}}, /* „ */
+};
+
+static const CrispGlyph *find_crisp_in(const CrispGlyph *t, size_t n, uint32_t cp) {
+    for (size_t i = 0; i < n; i++) {
+        if (t[i].cp == cp) return &t[i];
     }
     return NULL;
 }
 
-static int render_builtin_extra(const Font *f, const BuiltinGlyph *bg, uint8_t native[HEIGHT_MAX][GLYPH_W]) {
-    int h = f->height;
-    int gw = (int)strlen(bg->rows[0]);
-    if (gw > GLYPH_W - 2) gw = GLYPH_W - 2;
-    int y0 = h > 9 ? (h - 9) / 2 : 0;
-    for (int r = 0; r < 8 && y0 + r < h; r++) {
-        for (int c = 0; c < gw; c++) {
-            if (bg->rows[r][c] == '#') {
-                native[y0 + r][c] = 1;
-                if (c + 1 < GLYPH_W && !native[y0 + r][c + 1]) native[y0 + r][c + 1] = 3;
-                if (y0 + r + 1 < h && !native[y0 + r + 1][c]) native[y0 + r + 1][c] = 3;
-                if (y0 + r + 1 < h && c + 1 < GLYPH_W && !native[y0 + r + 1][c + 1]) native[y0 + r + 1][c + 1] = 3;
-            }
+static int lookup_crisp_bitmap(int small, uint32_t cp, const char *rows[UI_FONT_H], int *gw_out) {
+    const CrispGlyph *ov = small ? find_crisp_in(small_tight_glyphs, SDL_arraysize(small_tight_glyphs), cp)
+                                 : find_crisp_in(big_tight_glyphs, SDL_arraysize(big_tight_glyphs), cp);
+    if (ov) {
+        for (int r = 0; r < UI_FONT_H; r++) rows[r] = ov->rows[r];
+        *gw_out = (int)strlen(ov->rows[0]);
+        return 1;
+    }
+    return ui_font_glyph(cp, rows, gw_out);
+}
+
+static int render_1bpp_glyph(const char *const rows[UI_FONT_H], int gw, int h, int y0,
+                             uint8_t native[HEIGHT_MAX][GLYPH_W]) {
+    memset(native, 0, HEIGHT_MAX * GLYPH_W);
+    if (gw > GLYPH_W - 1) gw = GLYPH_W - 1;
+    for (int r = 0; r < UI_FONT_H; r++) {
+        int py = y0 + r;
+        if (py < 0 || py >= h) continue;
+        const char *row = rows[r];
+        for (int c = 0; c < gw && row[c]; c++) {
+            if (row[c] == '#') native[py][c] = 1;
         }
     }
-    return SDL_clamp(gw + 2, 2, GLYPH_W);
+    for (int r = 0; r < UI_FONT_H; r++) {
+        int sy = y0 + r + 1;
+        if (sy < 0 || sy >= h) continue;
+        const char *row = rows[r];
+        for (int c = 0; c < gw && row[c]; c++) {
+            if (row[c] == '#' && c + 1 < GLYPH_W && !native[sy][c + 1]) native[sy][c + 1] = 3;
+        }
+    }
+    return SDL_clamp(gw + 1, 2, GLYPH_W);
 }
 
 int gfxfont_extra(int small, uint32_t c) {
     SDL_Mutex *mtx = get_extra_lock();
     SDL_LockMutex(mtx);
+    fonts_ensure_locked();
     Font *f = font_for(small ? "msg/small/msgcmn.fnt" : "msg/big/msgcmn.fnt");
     int g = extra_number(c);
     if (!f || g < 0) {
@@ -228,9 +493,10 @@ int gfxfont_extra(int small, uint32_t c) {
         SDL_UnlockMutex(mtx);
         return g;
     }
-    int have = 0;
+    const char *dummy_rows[UI_FONT_H];
+    int dummy_w = 0;
+    int have = lookup_crisp_bitmap(small, c, dummy_rows, &dummy_w);
     for (int k = 0; !have && k < face_count; k++) have = stbtt_FindGlyphIndex(&faces[k].info, (int)c) != 0;
-    if (!have && find_builtin_extra(c)) have = 1;
     if (!have || f->extra_count == 0xFFFF) {
         SDL_UnlockMutex(mtx);
         return -1;
@@ -270,124 +536,124 @@ void gfxfont_extra_reset(void) {
     SDL_UnlockMutex(mtx);
 }
 
-int gfxfont_extra_native(int small, int g, int *adv_out, uint8_t out[16][16]) {
-    if (g < GFXFONT_EXTRA || g > 0xFFFF) return 0;
+void gfxfont_set_char(int small, int g, uint32_t c) {
+    if (!c) return;
     SDL_Mutex *mtx = get_extra_lock();
     SDL_LockMutex(mtx);
-    Font *f = NULL;
-    for (int i = 0; i < font_count; i++) {
-        if (fonts[i].small == !!small) {
-            f = &fonts[i];
-            break;
-        }
+    fonts_ensure_locked();
+    Font *f = font_for(small ? "msg/small/msgcmn.fnt" : "msg/big/msgcmn.fnt");
+    if (f && g >= 0 && g < f->count && !f->chars[g]) {
+        f->chars[g] = c;
+        f->glyphs[g].gen = 0;
     }
-    if (!f) {
-        SDL_UnlockMutex(mtx);
-        return 0;
-    }
-    if (!f->gen) f->gen = 1;
-    Glyph *gl = extra_for(f, g);
-    if (!gl) {
-        SDL_UnlockMutex(mtx);
-        return 0;
-    }
-    if (adv_out) *adv_out = gl->adv;
-    if (out) memcpy(out, gl->native, sizeof gl->native);
     SDL_UnlockMutex(mtx);
-    return 1;
 }
 
 int gfxfont_extras(void) { return SDL_GetAtomicInt(&extras_on); }
 
 static int ttf_glyph_native(const Font *f, const stbtt_fontinfo *info, int ascent, int descent, int gi, uint8_t *px) {
-    int h = f->height, w = GLYPH_W, rows = h;
-    float k = (float)(f->height - 2) / (float)(ascent - descent);
-    float base = 1.0f + (float)(h - 2) / 2.0f + (float)(ascent + descent) / 2.0f * k;
-    float shift = base - floorf(base);
-    int x0, y0, x1, y1;
+    const int h = f->height, w = GLYPH_W, rows = h;
+    const float body_px = (float)h - 0.5f;
+    const float span = (float)(ascent - descent);
+    const float k = body_px / (span > 0.0f ? span : 1000.0f);
+    const float base = (float)(h - 1) + (float)descent * k;
+    const float shift = base - floorf(base);
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     stbtt_GetGlyphBitmapBoxSubpixel(info, gi, k, k, 0, shift, &x0, &y0, &x1, &y1);
     uint8_t letter[HEIGHT_MAX * GLYPH_W] = {0};
+    int max_x = -1;
     if (x1 > x0 && y1 > y0) {
-        int bw = x1 - x0, bh = y1 - y0;
-        uint8_t *bmp = malloc((size_t)bw * bh);
+        const int bw = x1 - x0, bh = y1 - y0;
+        uint8_t *bmp = malloc((size_t)bw * (size_t)bh);
         if (bmp) {
             stbtt_MakeGlyphBitmapSubpixel(info, bmp, bw, bh, bw, k, k, 0, shift, gi);
             int top = (int)floorf(base) + y0;
+            if (top < 0) top = 0;
+            if (bh <= h - 1 && top + bh > h - 1) top = h - 1 - bh;
+            else if (top + bh > h) top = h - bh;
+            if (top < 0) top = 0;
+            const int xoff = x0 < 0 ? -x0 : 0;
             for (int j = 0; j < bh; j++) {
+                const int y = top + j;
+                if (y < 0 || y >= rows) continue;
                 for (int i = 0; i < bw; i++) {
-                    int x = x0 + i, y = top + j;
-                    if (x >= 0 && y >= 0 && x < w && y < rows && bmp[j * bw + i] >= 64) letter[y * w + x] = 1;
+                    const int x = x0 + xoff + i;
+                    if (x >= 0 && x < w - 1 && bmp[j * bw + i] >= 96) {
+                        letter[y * w + x] = 1;
+                        if (x > max_x) max_x = x;
+                    }
                 }
             }
             free(bmp);
         }
     }
-    uint8_t right[HEIGHT_MAX * GLYPH_W] = {0};
     for (int y = 0; y < rows; y++) {
         for (int x = 0; x < w; x++) {
-            for (int i = 0; i <= 1 && i <= x && !right[y * w + x]; i++) right[y * w + x] = letter[y * w + x - i];
-        }
-    }
-    for (int y = 0; y < rows; y++) {
-        for (int x = 0; x < w; x++) {
-            int shadow = 0;
-            for (int j = 0; j <= 1 && j <= y && !shadow; j++) shadow = right[(y - j) * w + x];
+            const int shadow = (y > 0 && x > 0) ? letter[(y - 1) * w + (x - 1)] : 0;
             px[y * w + x] = letter[y * w + x] ? 1 : shadow ? 3 : 0;
         }
     }
-    int aw, lsb;
+    int aw = 0, lsb = 0;
     stbtt_GetGlyphHMetrics(info, gi, &aw, &lsb);
-    return SDL_clamp((int)lroundf((float)aw * k) + 1, 1, GLYPH_W);
+    int adv = (int)lroundf((float)aw * k);
+    if (max_x >= 0 && adv < max_x + 2) adv = max_x + 2;
+    return SDL_clamp(adv, 2, GLYPH_W);
+}
+
+static int build_crisp_glyph(const Font *f, uint32_t cp, int rom_adv, Glyph *gl) {
+    gl->gen = f->gen;
+    gl->valid = 0;
+    gl->adv = 0;
+    memset(gl->native, 0, sizeof gl->native);
+
+    const char *rows[UI_FONT_H];
+    int gw = 0;
+    if (lookup_crisp_bitmap(f->small, cp, rows, &gw)) {
+        int adv = render_1bpp_glyph(rows, gw, f->height, f->small ? 0 : 1, gl->native);
+        if (rom_adv > 0 && adv > rom_adv) adv = rom_adv;
+        gl->adv = adv;
+        gl->valid = 1;
+        return 1;
+    }
+
+    int gi = 0;
+    const stbtt_fontinfo *info = NULL;
+    int ascent = 0, descent = 0;
+    for (int k = 0; !info && k < face_count; k++) {
+        if ((gi = stbtt_FindGlyphIndex(&faces[k].info, (int)cp))) {
+            info = &faces[k].info, ascent = faces[k].ascent, descent = faces[k].descent;
+        }
+    }
+    if (!info) return 0;
+
+    uint8_t px[GLYPH_W * HEIGHT_MAX];
+    gl->adv = ttf_glyph_native(f, info, ascent, descent, gi, px);
+    for (int y = 0; y < f->height; y++) memcpy(gl->native[y], px + y * GLYPH_W, GLYPH_W);
+    gl->valid = 1;
+    return 1;
 }
 
 static Glyph *extra_glyph(Font *f, int i) {
     Glyph *gl = &f->extra_glyphs[i];
-    if (gl->gen == f->gen) return gl;
-    int h = f->height, gi = 0;
-    const stbtt_fontinfo *info = NULL;
-    int ascent = 0, descent = 0;
-    for (int k = 0; !info && k < face_count; k++) {
-        if ((gi = stbtt_FindGlyphIndex(&faces[k].info, (int)f->extra[i]))) {
-            info = &faces[k].info, ascent = faces[k].ascent, descent = faces[k].descent;
-        }
-    }
-    gl->gen = f->gen;
-    memset(gl->native, 0, sizeof gl->native);
-    gl->adv = 0;
-    if (!info) {
-        const BuiltinGlyph *bg = find_builtin_extra(f->extra[i]);
-        if (bg) gl->adv = render_builtin_extra(f, bg, gl->native);
-        return gl;
-    }
-    uint8_t px[GLYPH_W * HEIGHT_MAX];
-    gl->adv = ttf_glyph_native(f, info, ascent, descent, gi, px);
-    for (int y = 0; y < h; y++) memcpy(gl->native[y], px + y * GLYPH_W, GLYPH_W);
-    return gl;
+    if (gl->gen == f->gen) return gl->valid ? gl : NULL;
+    build_crisp_glyph(f, f->extra[i], 0, gl);
+    return gl->valid ? gl : NULL;
 }
 
-static Glyph *glyph(Font *f, int g) {
+static Glyph *glyph_locked(Font *f, int g) {
     if (g >= GFXFONT_EXTRA) return extra_for(f, g);
-    if (g < 0 || g >= f->count) return NULL;
+    if (g < 0 || g >= f->count || !f->chars || !f->chars[g]) return NULL;
     Glyph *gl = &f->glyphs[g];
-    if (gl->gen == f->gen) return gl;
-    int h = f->height;
-    gl->gen = f->gen;
-    memset(gl->native, 0, sizeof gl->native);
-    uint32_t rec = f->data + rt_r32(f->data + GFX_FONT_TABLE + 4u * (uint32_t)g);
-    int bpr = (int)rt_r8(rec + 1);
-    gl->adv = (int)rt_r8(rec);
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < GLYPH_W && x < bpr * 4; x++) {
-            gl->native[y][x] = (uint8_t)(rt_r8(rec + 2 + (uint32_t)(y * bpr + x / 4)) >> (x % 4 * 2) & 3);
-        }
-    }
-    return gl;
+    if (gl->gen == f->gen) return gl->valid ? gl : NULL;
+    build_crisp_glyph(f, f->chars[g], f->rom_adv ? f->rom_adv[g] : 0, gl);
+    return gl->valid ? gl : NULL;
 }
 
 /* ---- game call wrappers ---- */
 
-static Font *font_at(uint32_t data) {
+static Font *font_at_locked(uint32_t data) {
     if (!data) return NULL;
+    fonts_ensure_locked();
     int height = (int)rt_r8(data + 8), count = (int)rt_r16(data + 10);
     for (int i = 0; i < font_count; i++) {
         Font *f = &fonts[i];
@@ -398,31 +664,61 @@ static Font *font_at(uint32_t data) {
     return NULL;
 }
 
-void rt_font_draw_glyph(CPU *cpu) {
-    int is_extra = (int)R[3] >= GFXFONT_EXTRA;
-    int on = SDL_GetAtomicInt(&extras_on) || is_extra;
-    Font *f = on ? font_at(rt_r32(R[0])) : NULL;
-    if (!f || !is_extra) {
-        rt_call_wrapped(cpu, "main", DRAW_GLYPH);
-        return;
+int gfxfont_glyph_native(int small, int g, int *adv_out, uint8_t out[16][16]) {
+    SDL_Mutex *mtx = get_extra_lock();
+    SDL_LockMutex(mtx);
+    fonts_ensure_locked();
+    Font *f = NULL;
+    for (int i = 0; i < font_count; i++) {
+        if (fonts[i].small == !!small) {
+            f = &fonts[i];
+            break;
+        }
     }
-    uint32_t buf = R[1], wt = R[2], sp = R[13];
-    int x = (int)rt_r16(sp), y = (int)rt_r16(sp + 4), color = (int)rt_r8(sp + 8);
+    if (!f || !f->gen) {
+        SDL_UnlockMutex(mtx);
+        return 0;
+    }
+    Glyph *gl = glyph_locked(f, g);
+    if (!gl) {
+        SDL_UnlockMutex(mtx);
+        return 0;
+    }
+    if (adv_out) *adv_out = gl->adv;
+    if (out) memcpy(out, gl->native, sizeof gl->native);
+    SDL_UnlockMutex(mtx);
+    return 1;
+}
+
+int gfxfont_extra_native(int small, int g, int *adv_out, uint8_t out[16][16]) {
+    if (g < GFXFONT_EXTRA || g > 0xFFFF) return 0;
+    return gfxfont_glyph_native(small, g, adv_out, out);
+}
+
+void rt_font_draw_glyph(CPU *cpu) {
+    int g = (int)R[3];
     SDL_Mutex *emtx = get_extra_lock();
     SDL_LockMutex(emtx);
-    Glyph *gl = glyph(f, (int)R[3]);
+    Font *f = font_at_locked(rt_r32(R[0]));
+    Glyph *gl = f ? glyph_locked(f, g) : NULL;
     if (!gl) {
         SDL_UnlockMutex(emtx);
-        R[0] = 0;
+        rt_call_wrapped(cpu, "main", DRAW_GLYPH);
         return;
     }
     uint8_t native_copy[HEIGHT_MAX][GLYPH_W];
     int adv_copy = gl->adv;
+    int h = f->height;
     memcpy(native_copy, gl->native, sizeof native_copy);
     SDL_UnlockMutex(emtx);
 
-    int h = f->height;
+    uint32_t buf = R[1], wt = R[2], sp = R[13];
+    int x = (int)rt_r16(sp), y = (int)rt_r16(sp + 4), color = (int)rt_r8(sp + 8);
     int tx0 = x >> 3, ty0 = y >> 3;
+    if (x < 0 || y < 0 || tx0 >= (int)wt) {
+        R[0] = (uint32_t)adv_copy;
+        return;
+    }
     uint32_t shadow = color == 6 ? 0x000F000Fu : 0x11111111u;
     uint32_t add = (uint32_t)((2 * color + 1) & 0xFF) * 0x11111111u;
     uint32_t at = buf + (uint32_t)tx0 * 32 + (uint32_t)(y & 7) * 4 + (uint32_t)ty0 * wt * 32;
@@ -435,7 +731,7 @@ void rt_font_draw_glyph(CPU *cpu) {
             uint32_t words[3] = {lo << s, hi << s | (s ? lo >> (32 - s) : 0), s ? hi >> (32 - s) : 0};
             for (int i = 0; i < 3; i++) {
                 uint32_t w = words[i];
-                if (!w) continue;
+                if (!w || tx0 + i >= (int)wt) continue;
                 uint32_t m3 = ((w + 0x11111111u) & 0x44444444u) >> 2;
                 m3 *= 15;
                 uint32_t keep = shadow & m3, v = w & ~m3;
@@ -443,7 +739,11 @@ void rt_font_draw_glyph(CPU *cpu) {
                 m12 *= 15;
                 v = (v + (add & m12)) | keep;
                 uint32_t a = at + 32u * (uint32_t)i;
-                rt_w32(a, (rt_r32(a) & ~m12) | v);
+                uint32_t cur = rt_r32(a);
+                /* Paint shadow only on empty pixels so an adjacent letter body is never smudged grey. */
+                uint32_t empty = (~((((cur & 0x77777777u) + 0x77777777u) | cur) & 0x88888888u) >> 3) * 15u;
+                uint32_t m_sh = m3 & empty;
+                rt_w32(a, (cur & ~(m12 | m_sh)) | (v & m12) | (keep & m_sh));
             }
         }
         at += (y + row + 1) & 7 ? 4 : (wt - 1) * 32 + 4;
@@ -464,15 +764,31 @@ static uint32_t utf8_next(const char **p) {
 int gfxfont_game_text(CPU *cpu, uint32_t slot, uint32_t buf, int wt, const char *text, int x, int y, int colour) {
     uint32_t data = rt_r32(slot);
     if (!data) return 0;
-    const Font *f = font_at(data);
     int count = (int)rt_r16(data + 10), glyphs[64], adv[64], space[64], n = 0, width = x, spaces = 0;
+    uint32_t cps[64];
     for (const char *p = text; *p;) {
         if (n == 64) return 0;
-        uint32_t c = utf8_next(&p), g = c < 128 ? rt_r16(data + 12 + 2 * c) : 0xFFFF;
-        for (int i = 0; f && f->chars && g == 0xFFFF && i < f->count; i++) if (f->chars[i] == c) g = (uint32_t)i;
-        if (g >= (uint32_t)count) return 0;
-        glyphs[n] = (int)g, adv[n] = (int)rt_call_game(cpu, ADVANCE, slot, g, 0), space[n] = c == ' ', spaces += c == ' ';
-        width += adv[n++];
+        cps[n] = utf8_next(&p);
+        space[n] = cps[n] == ' ';
+        spaces += space[n];
+        n++;
+    }
+    SDL_Mutex *emtx = get_extra_lock();
+    SDL_LockMutex(emtx);
+    const Font *f = font_at_locked(data);
+    for (int i = 0; i < n; i++) {
+        uint32_t c = cps[i], g = c < 128 ? rt_r16(data + 12 + 2 * c) : 0xFFFF;
+        for (int k = 0; f && f->chars && g == 0xFFFF && k < f->count; k++) if (f->chars[k] == c) g = (uint32_t)k;
+        if (g >= (uint32_t)count) {
+            SDL_UnlockMutex(emtx);
+            return 0;
+        }
+        glyphs[i] = (int)g;
+    }
+    SDL_UnlockMutex(emtx);
+    for (int i = 0; i < n; i++) {
+        adv[i] = (int)rt_call_game(cpu, ADVANCE, slot, (uint32_t)glyphs[i], 0);
+        width += adv[i];
     }
     for (int i = 0; width > wt * 8 && spaces && i < n * 8; i++) {
         int k = i % n;
@@ -493,16 +809,16 @@ int gfxfont_game_text(CPU *cpu, uint32_t slot, uint32_t buf, int wt, const char 
 }
 
 void rt_font_advance(CPU *cpu) {
-    int extra = (int)R[1] >= GFXFONT_EXTRA;
-    Font *f = extra ? font_at(rt_r32(R[0])) : NULL;
-    if (f) {
-        SDL_Mutex *emtx = get_extra_lock();
-        SDL_LockMutex(emtx);
-        Glyph *gl = glyph(f, (int)R[1]);
-        uint32_t adv = gl ? (uint32_t)gl->adv : 0u;
+    SDL_Mutex *emtx = get_extra_lock();
+    SDL_LockMutex(emtx);
+    Font *f = font_at_locked(rt_r32(R[0]));
+    Glyph *gl = f ? glyph_locked(f, (int)R[1]) : NULL;
+    if (gl) {
+        uint32_t adv = (uint32_t)gl->adv;
         SDL_UnlockMutex(emtx);
         R[0] = adv;
         return;
     }
+    SDL_UnlockMutex(emtx);
     rt_call_wrapped(cpu, "main", ADVANCE);
 }
