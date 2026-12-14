@@ -87,7 +87,7 @@ void resume_load(void) {
     rt_state_request = RT_STATE_LOAD;
 }
 
-int resume_offer(uint32_t (*extra_keys)(Uint64 now)) {
+int resume_offer(void) {
     ResumeStart start = resume_start();
     if (start == RESUME_SET_ASIDE) {
         resume_set_aside();
@@ -101,7 +101,7 @@ int resume_offer(uint32_t (*extra_keys)(Uint64 now)) {
                                    ui_text("Your saved games are not affected.")};
     const char *const confirm[] = {ui_text("Cancel"), ui_text("Delete and continue")};
     for (;;) {
-        int c = game_build_choose(question, 1, choices, 2, -1, extra_keys);
+        int c = game_build_choose(question, 1, choices, 2, -1);
         if (c < 0) return 0;
         if (c == 0) {
             resume_load();
@@ -109,7 +109,7 @@ int resume_offer(uint32_t (*extra_keys)(Uint64 now)) {
             rt_log("resume: resuming");
             return 1;
         }
-        c = game_build_choose(warning, 3, confirm, 2, 0, extra_keys);
+        c = game_build_choose(warning, 3, confirm, 2, 0);
         if (c < 0) return 0;
         if (c == 1) {
             resume_discard();
@@ -146,12 +146,6 @@ void resume_tick(void) {
         written_at_frame = rt_frame_count;
         return;
     }
-#if !defined(__ANDROID__) && !defined(EGG_VITA) /* the PC: a minute of play, outside System Settings */
-    if (rt_frame_count - written_at_frame >= RESUME_EVERY_FRAMES && !sysmenu_is_open()) {
-        resume_write();
-        written_at_frame = rt_frame_count;
-    }
-#endif
 }
 
 void resume_on_leave(void) {

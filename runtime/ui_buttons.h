@@ -1,17 +1,14 @@
-/* The pad's buttons as the runtime's texts show them (ui_buttons.c): "{A}" in a text (ui_font.c) draws the icon
- * of the gamepad button the DS's A is mapped to, as the pad in use (or the style chosen in Controls) shows it;
- * "{PAD:n}" draws gamepad input n's (controls.h: an SDL gamepad button, CTL_PAD_LT or CTL_PAD_RT). */
+/* PS Vita button icons for runtime texts (ui_buttons.c): "{A}" draws the icon of the PS Vita input mapped
+ * to DS button A; "{PAD:n}" draws PS Vita input n's icon (controls.h: CTL_PAD_*). */
 #pragma once
 
 #include <stdint.h>
 
-/* An icon's shape: a round face button, a shoulder button (rounded corners), a small pill (START, SELECT). */
+/* Icon shape: round face button, shoulder button (rounded corners), or small pill (START, SELECT, D-pad, RS). */
 enum { UI_BTN_ROUND, UI_BTN_SHOULDER, UI_BTN_PILL };
-/* A drawn symbol instead of a label (a PlayStation face button's). */
+/* PlayStation face button geometric symbol. */
 enum { UI_SYM_NONE, UI_SYM_CROSS, UI_SYM_CIRCLE, UI_SYM_SQUARE, UI_SYM_TRIANGLE };
 
-/* How a button looks on a pad: its label (drawn in the font) or symbol, shape and colours
- * (the screens' ABGR8888). */
 typedef struct UiButtonFace {
     const char *label;
     int shape;
@@ -19,9 +16,7 @@ typedef struct UiButtonFace {
     int symbol;
 } UiButtonFace;
 
-/* The icon whose token starts s ("{A}", "{SELECT}", "{PAD:0}"...), *len its length in bytes; NULL if none
- * starts there. */
+/* Returns the icon whose token starts s ("{A}", "{SELECT}", "{PAD:0}"...), *len its byte length; NULL if none. */
 const UiButtonFace *ui_button_token(const char *s, int *len);
-/* Gamepad input n's icon (controls.h: an SDL button, CTL_PAD_LT, CTL_PAD_RT) in a family (CTL_ICONS_*, not Auto);
- * small: START and SELECT by short names (OPT for OPTIONS), for the game's own small icons. */
-UiButtonFace ui_pad_face(int family, int n, int small);
+/* Returns the PS Vita face/pill icon for CTL_PAD_* input n. */
+UiButtonFace ui_pad_face(int n);

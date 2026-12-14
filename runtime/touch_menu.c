@@ -1,18 +1,4 @@
-/* System Settings as a touch screen: the menu of system_menu.c laid out for fingers, in the game's steel look (the
- * battle UI's bars and buttons, its teal frame, the runtime's pixel letters on a dark striped backdrop).
- *
- * A header bar with Back at its left end and the section's name; under Back, the sections (the settings page split
- * by what its rows change, then the menu's other pages: Steam version, Cheats, Controls, Achievements); right of
- * them the section's rows, ROW_H tall, scrolled by dragging and flung on like the battle lists; a footer with the
- * chosen row's description. A setting of a few values steps with the arrows at its value's ends (or a tap on the
- * row: the next); one of more than CHOICES_INLINE values opens a list of them over the rows; an Off/On setting is a
- * switch; an action (Quit to title, a dump, Log in) is pressed as A. The menu's questions show as a panel with Yes and
- * No, the only things touchable meanwhile.
- *
- * Nothing changes here: a touch becomes system_menu.c's sysmenu_press, sysmenu_pick, sysmenu_go or sysmenu_answer, the
- * same paths as the keys, which also still move the menu's cursor (the frame follows it, and its section is shown).
- *
- * Rows partly scrolled out are drawn whole into a scratch buffer and copied clipped to the list. */
+/* System Settings touch screen for PlayStation Vita (touch_menu.h). */
 #include "touch_menu.h"
 
 #include <stdlib.h>
@@ -26,60 +12,42 @@
 #include "ui_text.h"
 
 enum {
-    HEAD_H = 24,      /* the header bar */
-    FOOT_H = 26,      /* the footer bar */
-    ROW_H = 24,       /* a row, with its 2-row gap */
-    ACH_H = 36,       /* an achievement's row: its badge */
-    CHOICE_H = 18,    /* an entry of the choice list */
-    BADGE = 29,       /* CHEEVOS_BADGE */
-    CHOICES_INLINE = 5, /* more values than this: the choice list */
-    MAX_ROWS = 320,
+    HEAD_H = 24,
+    FOOT_H = 26,
+    ROW_H = 24,
+    CHOICE_H = 18,
+    CHOICES_INLINE = 5,
+    MAX_ROWS = 64,
     MAX_HITS = 160,
-#ifdef EGG_VITA
     SCRATCH_W = 960,
-#else
-    SCRATCH_W = 2048,
-#endif
-    SCRATCH_H = 48,
 };
 
 typedef struct Hit {
     UiRect r;
     TmHit h;
-    int kind, count; /* the row's (SM_ROW_*), its values */
+    int kind, count;
 } Hit;
 
 static struct {
     int was_open;
-    int sec, settings_sec;        /* the section shown; the settings page's last (back from a page) */
-    unsigned present;             /* sections with rows (as the settings page last listed them) */
-    int last_lit;                 /* the row the menu's cursor was on */
-    float offset, max;            /* the rows' scroll */
+    int sec, settings_sec;
+    unsigned present;
+    int last_lit;
+    float offset, max;
     BuiScroll scroll;
-    int choice;                   /* the row whose choice list is open (-1: none) */
+    int choice;
     float coffset, cmax;
     BuiScroll cscroll;
     int pressed, dragged, ignore, in_list;
-    Hit start;                    /* what the press began on */
+    Hit start;
     TmLayout lay;
     Hit hits[MAX_HITS];
     int nhits;
 } T = {.present = ~0u, .choice = -1, .last_lit = -1};
 
-static uint32_t *scratch; /* 192 rows: ui_draw_text_in clips to them (allocated while open) */
+static uint32_t *scratch;
 
-int tmenu_wanted(void) {
-#if defined(__ANDROID__) || defined(EGG_VITA)
-    return 1;
-#else
-    static int wanted = -1;
-    if (wanted < 0) wanted = getenv("EGG_TOUCH_MENU") && atoi(getenv("EGG_TOUCH_MENU"));
-    return wanted;
-#endif
-}
-
-float tmenu_offset(void) { return T.offset; }
-int tmenu_choice_row(void) { return T.choice; }
+int tmenu_wanted(void) { return 1; }
 
 void tmenu_layout(int w, int h, TmLayout *l) {
     int lw = SDL_clamp(w * 30 / 100, 72, 120);
@@ -104,20 +72,19 @@ static UiRect clip(UiRect a, UiRect b) {
 }
 
 static Hit hit_at(int x, int y) {
-    for (int i = T.nhits - 1; i >= 0; i--) /* the last added is on top */
+    for (int i = T.nhits - 1; i >= 0; i--)
         if (inside(T.hits[i].r, x, y)) return T.hits[i];
     return (Hit){{0, 0, 0, 0}, {TM_HIT_NONE, -1}, 0, 0};
 }
 
 TmHit tmenu_hit(int x, int y) { return hit_at(x, y).h; }
 
-/* text cut to at most w pixels, ending in ".." when cut (a buffer shared by every call) */
 static const char *fit(const char *text, int w) {
     static char buf[256];
     if (!text) return "";
     if (ui_text_width(text) <= w) return text;
     for (size_t n = SDL_min(SDL_strlen(text), sizeof buf - 3);; n--) {
-        if ((text[n] & 0xC0) == 0x80) continue; /* a whole UTF-8 character */
+        if ((text[n] & 0xC0) == 0x80) continue;
         SDL_memcpy(buf, text, n);
         SDL_memcpy(buf + n, "..", 3);
         if (n == 0 || ui_text_width(buf) <= w) break;
@@ -134,7 +101,6 @@ static void text_centred(uint32_t *s, int sw, const char *t, UiRect r, uint32_t 
     ui_draw_text_in(s, sw, f, r.x + (r.w - ui_text_width(f)) / 2, r.y + (r.h - UI_FONT_H) / 2, color);
 }
 
-/* The scratch's sw x sh picture (0: none) copied to the layer at (x, y), clipped to c. */
 static void put(uint32_t *layer, int w, UiRect c, int x, int y, int sw, int sh) {
     for (int py = SDL_max(y, c.y); py < SDL_min(y + sh, c.y + c.h); py++)
         for (int px = SDL_max(x, c.x); px < SDL_min(x + sw, c.x + c.w); px++) {
@@ -152,33 +118,11 @@ static void button(uint32_t *s, int sw, UiRect r, int lit) {
     if (lit) ui_frame_in(s, sw, r, UI_TEAL);
 }
 
-/* An achievement's badge at (x, y): coloured, or greyed and darkened; over the panel by its alpha. */
-static void badge(uint32_t *s, int sw, const uint32_t *b, int grey, int x, int y) {
-    for (int py = 0; py < BADGE; py++)
-        for (int px = 0; px < BADGE; px++) {
-            uint32_t *d = &s[(y + py) * sw + x + px], c = b ? b[py * BADGE + px] : 0xFF101010u;
-            if (grey) {
-                uint32_t l = ((c & 0xFF) * 77 + (c >> 8 & 0xFF) * 150 + (c >> 16 & 0xFF) * 29) >> 9;
-                c = (c & 0xFF000000u) | l << 16 | l << 8 | l;
-            }
-            uint32_t al = c >> 24, out = 0xFF000000u;
-            for (int k = 0; k < 24; k += 8) out |= (((c >> k & 0xFF) * al + (*d >> k & 0xFF) * (255 - al)) / 255) << k;
-            *d = out;
-        }
-}
-
-static int row_height(const SmRow *r) { return r->kind == SM_ROW_ACHIEVEMENT ? ACH_H : ROW_H; }
-
-/* Row `id` drawn into the scratch (rw wide), its hits added at the layer's (x, y) clipped to the list. */
 static void draw_row(int id, const SmRow *r, int rw, int x, int y) {
-    int rh = row_height(r) - 2, ty = (rh - UI_FONT_H) / 2;
+    int rh = ROW_H - 2, ty = (rh - UI_FONT_H) / 2;
     clear_scratch(rw, rh);
     UiRect lc = T.lay.list, whole = clip((UiRect){x, y, rw, rh}, lc);
     uint32_t label = r->lit ? UI_WHITE : UI_GREY, value = r->lit ? UI_YELLOW : UI_WHITE;
-    if (r->kind == SM_ROW_HEADING) {
-        text_centred(scratch, rw, r->title, (UiRect){0, 0, rw, rh}, r->lit ? UI_YELLOW : UI_WHITE);
-        return;
-    }
     button(scratch, rw, (UiRect){0, 0, rw, rh}, r->lit);
     switch (r->kind) {
     case SM_ROW_CHOICE: {
@@ -205,37 +149,16 @@ static void draw_row(int id, const SmRow *r, int rw, int x, int y) {
         text(scratch, rw, r->title, 6, ty, sw.x - 9, label);
         break;
     }
-    case SM_ROW_FIELD: {
-        int vw = SDL_clamp(rw * 55 / 100, 60, 160);
-        UiRect box = {rw - vw - 3, 3, vw, rh - 6};
-        ui_panel_in(scratch, rw, box, &UI_BUTTON);
-        if (r->lit || r->current) ui_frame_in(scratch, rw, box, UI_TEAL);
-        text(scratch, rw, r->title, 6, ty, box.x - 9, label);
-        text_centred(scratch, rw, r->value, box, value);
-        break;
-    }
     case SM_ROW_BINDING: {
-        int cw = SDL_clamp(rw * 28 / 100, 40, 90);
-        UiRect cells[2] = {{rw - 2 * cw - 7, 3, cw, rh - 6}, {rw - cw - 3, 3, cw, rh - 6}};
-        text(scratch, rw, r->title, 6, ty, cells[0].x - 9, label);
-        for (int c = 0; c < 2; c++) {
-            ui_panel_in(scratch, rw, cells[c], &UI_BUTTON);
-            if (r->lit && r->current == c) ui_frame_in(scratch, rw, cells[c], UI_TEAL);
-            text_centred(scratch, rw, c ? r->value2 : r->value, cells[c], r->lit && r->current == c ? UI_YELLOW : UI_WHITE);
-            add_hit(clip((UiRect){x + cells[c].x, y, cells[c].w, rh}, lc), TM_HIT_ROW, id | (c ? 0x100 : 0), r->kind, 0);
-        }
-        return;
-    }
-    case SM_ROW_ACHIEVEMENT: {
-        badge(scratch, rw, r->badge, r->grey, 3, 3);
-        int tx = BADGE + 8, rwid = ui_text_width(r->value);
-        uint32_t c = r->unlocked ? (r->lit ? UI_YELLOW : UI_WHITE) : (r->lit ? UI_WHITE : UI_GREY);
-        text(scratch, rw, r->title, tx, 5, rw - tx - rwid - 12, c);
-        ui_draw_text_in(scratch, rw, r->value, rw - rwid - 6, 5, c);
-        text(scratch, rw, r->value2, tx, 19, rw - tx - 6, r->lit ? UI_WHITE : UI_GREY);
+        int cw = SDL_clamp(rw * 42 / 100, 64, 116);
+        UiRect cell = {rw - cw - 3, 3, cw, rh - 6};
+        text(scratch, rw, r->title, 6, ty, cell.x - 9, label);
+        ui_panel_in(scratch, rw, cell, &UI_BUTTON);
+        if (r->lit) ui_frame_in(scratch, rw, cell, UI_TEAL);
+        text_centred(scratch, rw, r->value, cell, value);
         break;
     }
-    default: { /* an action: its value, and an arrow */
+    default: {
         int vw = r->value[0] ? SDL_min(ui_text_width(r->value), rw / 2) : 0;
         text(scratch, rw, r->title, 6, ty, rw - vw - 24, label);
         text(scratch, rw, r->value, rw - vw - 16, ty, vw, value);
@@ -246,18 +169,14 @@ static void draw_row(int id, const SmRow *r, int rw, int x, int y) {
     add_hit(whole, TM_HIT_ROW, id, r->kind, r->count);
 }
 
-/* The sections' page, for those that are one (else the settings page). */
 static int page_of(int sec) {
     switch (sec) {
-    case SM_SEC_STEAM: return SM_PAGE_STEAM;
     case SM_SEC_CHEATS: return SM_PAGE_CHEATS;
     case SM_SEC_CONTROLS: return SM_PAGE_CONTROLS;
-    case SM_SEC_ACHIEVEMENTS: return SM_PAGE_ACHIEVEMENTS;
     default: return SM_PAGE_SETTINGS;
     }
 }
 
-/* The rows shown: the page's, on the settings page those of the section shown. Returns how many. */
 static int view_rows(int *rows) {
     int all[MAX_ROWS], n = sysmenu_rows(all, MAX_ROWS), k = 0;
     int settings = sysmenu_page() == SM_PAGE_SETTINGS;
@@ -271,13 +190,10 @@ static int view_rows(int *rows) {
     return k;
 }
 
-/* The section shown follows the menu: its page, or on the settings page the cursor's row's section when the cursor
- * moved there (by keys, or a section tapped). */
 static void follow_menu(void) {
     int page = sysmenu_page();
     if (page != SM_PAGE_SETTINGS) {
-        static const int sec_of[] = {[SM_PAGE_STEAM] = SM_SEC_STEAM, [SM_PAGE_CHEATS] = SM_SEC_CHEATS,
-                                     [SM_PAGE_CONTROLS] = SM_SEC_CONTROLS, [SM_PAGE_ACHIEVEMENTS] = SM_SEC_ACHIEVEMENTS};
+        static const int sec_of[] = {[SM_PAGE_CHEATS] = SM_SEC_CHEATS, [SM_PAGE_CONTROLS] = SM_SEC_CONTROLS};
         if (T.sec != sec_of[page]) T.sec = sec_of[page], T.offset = 0, T.scroll = (BuiScroll){0};
         return;
     }
@@ -285,7 +201,7 @@ static void follow_menu(void) {
     for (int i = 0; i < n && lit < 0; i++)
         if (sysmenu_row(all[i], 8).lit) lit = all[i];
     int sec = lit >= 0 ? sysmenu_section_of(lit) : T.settings_sec;
-    if (page_of(sec) != SM_PAGE_SETTINGS) sec = T.settings_sec; /* on a page's row (back from it): the last section */
+    if (page_of(sec) != SM_PAGE_SETTINGS) sec = T.settings_sec;
     if (sec != T.sec) T.sec = sec, T.offset = 0, T.scroll = (BuiScroll){0};
     T.settings_sec = sec;
 }
@@ -297,7 +213,6 @@ static void backdrop(uint32_t *layer, int w, int h) {
     }
 }
 
-/* Two lines at most of text w pixels wide in r, broken between words. */
 static void lines(uint32_t *layer, int w, const char *t, UiRect r) {
     if (!t || !t[0]) return;
     int tw = r.w - 12;
@@ -381,15 +296,7 @@ int tmenu_compose(uint32_t *layer, int w, int h) {
     T.nhits = 0;
     follow_menu();
     backdrop(layer, w, h);
-    if (sysmenu_asking_load()) { /* the pad's Quick load: its question alone, over the whole screen */
-        const char *q[3];
-        int yes, nq = sysmenu_question(q, 3, &yes);
-        T.choice = -1;
-        draw_question(layer, w, h, q, nq, yes);
-        return 1;
-    }
 
-    /* the rows */
     int rows[MAX_ROWS], n = view_rows(rows), content = 0, lit = -1;
     const char *about = "";
     static char about_buf[256];
@@ -397,29 +304,28 @@ int tmenu_compose(uint32_t *layer, int w, int h) {
         SmRow r = sysmenu_row(rows[i], 120);
         if (r.lit) {
             lit = rows[i];
-            SDL_strlcpy(about_buf, r.description ? r.description : "", sizeof about_buf), about = about_buf;
-            if (rows[i] != T.last_lit) T.last_lit = rows[i], T.offset = (float)SDL_clamp((int)T.offset, content + row_height(&r) - l->list.h, content);
-            if (sysmenu_typing()) T.offset = (float)content; /* the field typed in at the top: the keyboard covers the bottom */
+            SDL_strlcpy(about_buf, r.description ? r.description : "", sizeof about_buf);
+            about = about_buf;
+            if (rows[i] != T.last_lit) {
+                T.last_lit = rows[i];
+                T.offset = (float)SDL_clamp((int)T.offset, content + ROW_H - l->list.h, content);
+            }
         }
-        content += row_height(&r);
+        content += ROW_H;
     }
-    /* a choice list stays only over its row: keys that moved the cursor or the page close it */
     if (T.choice >= 0 && (sysmenu_page() != SM_PAGE_SETTINGS || lit != T.choice)) T.choice = -1;
     T.max = SDL_max((float)(content - l->list.h), 0.0f);
     T.offset = SDL_clamp(T.offset, 0.0f, T.max);
     for (int i = 0, y = l->list.y - (int)T.offset; i < n; i++) {
-        SmRow r = sysmenu_row(rows[i], 120);
-        int rh = row_height(&r);
-        if (y + rh > l->list.y && y < l->list.y + l->list.h) {
-            int vw = SDL_clamp(l->list.w * 45 / 100, 60, 120) - 28; /* the value's room in a choice's box */
-            r = sysmenu_row(rows[i], vw);
+        if (y + ROW_H > l->list.y && y < l->list.y + l->list.h) {
+            int vw = SDL_clamp(l->list.w * 45 / 100, 60, 120) - 28;
+            SmRow r = sysmenu_row(rows[i], vw);
             draw_row(rows[i], &r, l->list.w, l->list.x, y);
-            put(layer, w, l->list, l->list.x, y, l->list.w, rh - 2);
+            put(layer, w, l->list, l->list.x, y, l->list.w, ROW_H - 2);
         }
-        y += rh;
+        y += ROW_H;
     }
 
-    /* the header, the sections, the footer */
     ui_panel_in(layer, w, (UiRect){0, 0, w, HEAD_H}, &UI_BAR);
     button(layer, w, l->back, 0);
     text_centred(layer, w, ui_text("< Back"), l->back, UI_WHITE);
@@ -435,7 +341,6 @@ int tmenu_compose(uint32_t *layer, int w, int h) {
     ui_panel_in(layer, w, l->footer, &UI_BAR);
     lines(layer, w, about, l->footer);
 
-    /* over them: the choice list, a question (only they take touches then) */
     const char *q[3];
     int yes, nq = sysmenu_question(q, 3, &yes);
     if (nq) {
@@ -459,7 +364,7 @@ static void open_section(int s) {
     int all[MAX_ROWS], n = sysmenu_rows(all, MAX_ROWS);
     for (int i = 0; i < n; i++)
         if (sysmenu_section_of(all[i]) == s) {
-            sysmenu_press(all[i], 0); /* the cursor there: its description in the footer */
+            sysmenu_press(all[i], 0);
             T.last_lit = all[i];
             break;
         }
@@ -468,11 +373,7 @@ static void open_section(int s) {
 static void act(const Hit *h) {
     const char *q[3];
     int yes;
-    if (sysmenu_typing() && h->h.what != TM_HIT_BACK) { /* a tap elsewhere ends the typing (and hides the keyboard) */
-        sysmenu_stop_typing();
-        return;
-    }
-    if (sysmenu_question(q, 3, &yes)) { /* Back is No */
+    if (sysmenu_question(q, 3, &yes)) {
         if (h->h.what == TM_HIT_YES || h->h.what == TM_HIT_NO || h->h.what == TM_HIT_BACK) sysmenu_answer(h->h.what == TM_HIT_YES);
         return;
     }
@@ -484,11 +385,10 @@ static void act(const Hit *h) {
     int id = h->h.index;
     switch (h->h.what) {
     case TM_HIT_BACK:
-        if (sysmenu_typing()) sysmenu_stop_typing();
-        else if (sysmenu_page() != SM_PAGE_SETTINGS) sysmenu_go(SM_PAGE_SETTINGS);
+        if (sysmenu_page() != SM_PAGE_SETTINGS) sysmenu_go(SM_PAGE_SETTINGS);
         else {
             int all[MAX_ROWS], n = sysmenu_rows(all, MAX_ROWS);
-            if (n) sysmenu_press(all[0], KEY_B); /* closes the menu */
+            if (n) sysmenu_press(all[0], KEY_B);
         }
         break;
     case TM_HIT_SECTION: open_section(id); break;
@@ -500,25 +400,18 @@ static void act(const Hit *h) {
         case SM_ROW_CHOICE:
             sysmenu_press(id, 0);
             T.choice = id, T.cscroll = (BuiScroll){0};
-            T.coffset = (float)(sysmenu_row(id, 8).current * CHOICE_H - (T.lay.list.h - 8) / 2); /* the value in view */
+            T.coffset = (float)(sysmenu_row(id, 8).current * CHOICE_H - (T.lay.list.h - 8) / 2);
             break;
-        case SM_ROW_HEADING: break;
-        case SM_ROW_ACHIEVEMENT: sysmenu_press(id, 0); break;
-        default: sysmenu_press(id, KEY_A); break; /* an action, a field, a binding */
+        default: sysmenu_press(id, KEY_A); break;
         }
         break;
     }
 }
 
-void tmenu_back(void) {
-    Hit h = {{0, 0, 0, 0}, {TM_HIT_BACK, 0}, 0, 0};
-    if (sysmenu_is_open()) act(&h);
-}
-
 void tmenu_section_step(int dir) {
     const char *q[3];
     int yes;
-    if (!sysmenu_is_open() || T.choice >= 0 || sysmenu_typing() || sysmenu_question(q, 3, &yes)) return;
+    if (!sysmenu_is_open() || T.choice >= 0 || sysmenu_question(q, 3, &yes)) return;
     for (int s = T.sec + dir; s >= 0 && s < SM_SEC_COUNT; s += dir)
         if (T.present >> s & 1) {
             open_section(s);
@@ -527,13 +420,13 @@ void tmenu_section_step(int dir) {
 }
 
 void tmenu_finger(int down, int x, float y, uint64_t ms) {
-    if (!sysmenu_is_open()) { /* closed: the next opening starts afresh */
+    if (!sysmenu_is_open()) {
         if (T.was_open) forget();
         T.was_open = 0;
         T.ignore = down, T.pressed = 0;
         return;
     }
-    if (T.ignore) { /* the press that opened the menu */
+    if (T.ignore) {
         if (!down) T.ignore = 0;
         return;
     }

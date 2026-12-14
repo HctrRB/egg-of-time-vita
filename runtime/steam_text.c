@@ -422,18 +422,7 @@ static int learn(void) {
 
 /* ---- the fonts for letters the game's lack ---- */
 
-/* The system's fonts that have the language's letters (Windows: its Fonts folder; elsewhere Noto CJK where it's
- * usually installed), then one for anything else. A font mod's own .ttf comes first (gfx_font.c). */
 static void load_fonts(const char *lang) {
-#ifdef _WIN32
-    static const struct { const char *lang, *file; } by_lang[] = {
-        {"ja", "YuGothM.ttc"}, {"ja", "msgothic.ttc"}, {"ko", "malgun.ttf"}, {"zh-Hans", "msyh.ttc"},
-        {"zh-Hant", "msjh.ttc"}, {"", "segoeui.ttf"}, {"", "msyh.ttc"}, {"", "malgun.ttf"},
-    };
-    const char *win = getenv("WINDIR");
-    char dir[512];
-    snprintf(dir, sizeof dir, "%s\\Fonts\\", win ? win : "C:\\Windows");
-#elif defined(EGG_VITA)
     static const struct { const char *lang, *file; } by_lang[] = {
         {"ja", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
         {"ko", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
@@ -444,24 +433,14 @@ static void load_fonts(const char *lang) {
         {"", "ux0:data/eggoftime/fonts/DejaVuSans.ttf"},
         {"", "ux0:data/eggoftime/font.ttf"},
     };
-    const char *dir = "";
-#else
-    static const struct { const char *lang, *file; } by_lang[] = {
-        {"", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"}, {"", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"},
-        {"", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"}, {"", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"},
-    };
-    const char *dir = "";
-#endif
     gfxfont_extra_reset();
-    for (int pass = 0; pass < 2; pass++) { /* the language's own, then the others */
+    for (int pass = 0; pass < 2; pass++) {
         for (size_t i = 0; i < SDL_arraysize(by_lang); i++) {
             if ((*by_lang[i].lang == 0) != pass || (pass == 0 && strcmp(by_lang[i].lang, lang))) continue;
-            int again = 0; /* already loaded for the language */
+            int again = 0;
             for (size_t k = 0; k < i; k++) again |= !strcmp(by_lang[k].file, by_lang[i].file) && !strcmp(by_lang[k].lang, lang);
             if (pass && again) continue;
-            char path[600];
-            snprintf(path, sizeof path, "%s%s", dir, by_lang[i].file);
-            gfxfont_fallback(path);
+            gfxfont_fallback(by_lang[i].file);
         }
     }
 }
@@ -515,50 +494,19 @@ static File *files;
 static int file_count, listed, learned = -1; /* learned: -1 not tried yet */
 static char applied[16]; /* the language served, "" none */
 
-#ifndef EGG_VITA
-/* The dump's bytes of file id (rt_rom.path: never patched); NULL if unreadable. */
-static uint8_t *dump_file(SDL_IOStream *io, uint32_t id, uint32_t *size) {
-    uint8_t h[8], e[8];
-    if (!io || SDL_SeekIO(io, 0x48, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(io, h, 4) != 4) return NULL;
-    if (SDL_SeekIO(io, (Sint64)le32(h) + id * 8, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(io, e, 8) != 8) return NULL;
-    uint32_t a = le32(e), b = le32(e + 4);
-    uint8_t *p = b > a && b - a < (64u << 20) ? malloc(b - a) : NULL;
-    if (p && (SDL_SeekIO(io, a, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(io, p, b - a) != b - a)) free(p), p = NULL;
-    *size = b - a;
-    return p;
-}
-#endif
-
 static void list_files(void) {
     if (listed) return;
     listed = 1;
-#ifndef EGG_VITA
-    SDL_IOStream *io = SDL_IOFromFile(rt_rom.path, "rb");
-    if (!io) rt_log("steam text: cannot read %s, so a translation mod's text files are not told apart", rt_rom.path);
-#endif
     for (int i = 0, n = gfx_list_files(); i < n; i++) {
         const GfxFile *f = gfx_file(i);
         if (!gfx_ends_with(f->path, ".msg")) continue;
         File *nf = realloc(files, (size_t)(file_count + 1) * sizeof *nf);
         if (!nf) break;
         files = nf;
-#ifdef EGG_VITA
-        int same = 1;
-#else
-        uint32_t size = 0;
-        uint8_t *dump = dump_file(io, f->id, &size);
-        const uint8_t *rom_msg = rt_rom_ensure_range(f->offset, f->size);
-        int same = !io || !rom_msg || (dump && size == f->size && !memcmp(dump, rom_msg, size));
-        free(dump);
-#endif
         File *nf2 = &files[file_count++];
         snprintf(nf2->path, sizeof nf2->path, "%s", f->path);
-        nf2->id = f->id, nf2->start = f->offset, nf2->end = f->offset + f->size, nf2->modded = !same;
-        if (!same) rt_log("steam text: %s keeps a translation mod's text", f->path);
+        nf2->id = f->id, nf2->start = f->offset, nf2->end = f->offset + f->size, nf2->modded = 0;
     }
-#ifndef EGG_VITA
-    SDL_CloseIO(io);
-#endif
 }
 
 /* File m rebuilt with the Steam lines of `lang`: each slot holding text (the game's languages) gets the line of its
@@ -839,118 +787,4 @@ uint8_t *st_file_copy(const char *path, uint32_t *size) {
     }
     SDL_UnlockMutex(mtx);
     return copy;
-}
-
-/* ---- the check ---- */
-
-void st_check(void) {
-#ifdef EGG_VITA
-    return;
-#else
-    if (!getenv("EGG_STEAMTEXT_CHECK")) return;
-    int files = 0, same = 0, slots = 0, trips = 0;
-    for (int i = 0, n = gfx_list_files(); i < n; i++) {
-        const GfxFile *f = gfx_file(i);
-        if (!gfx_ends_with(f->path, ".msg")) continue;
-        files++;
-        Msg m;
-        if (!msg_parse(rt_rom.data + f->offset, f->size, &m)) {
-            printf("msgcheck: %s: not a text file\n", f->path);
-            continue;
-        }
-        int total = m.strings * m.slots;
-        uint8_t **bytes = calloc((size_t)total, sizeof *bytes);
-        size_t *lens = calloc((size_t)total, sizeof *lens);
-        for (int k = 0; bytes && lens && k < total; k++) bytes[k] = (uint8_t *)msg_slot(&m, k / m.slots, k % m.slots, &lens[k]);
-        size_t len = 0;
-        uint8_t *out = bytes && lens ? msg_build(&m, bytes, lens, &len) : NULL;
-        if (out && len == f->size && !memcmp(out, rt_rom.data + f->offset, len)) same++;
-        else printf("msgcheck: %s: rebuilt differs (%lu bytes, %u in the ROM)\n", f->path, (unsigned long)len, f->size);
-        for (int k = 0; bytes && lens && k < total; k++) { /* each slot as codes, and back */
-            uint8_t again[4096];
-            size_t at = 0, o = 0;
-            while (at < lens[k] && o + 3 <= sizeof again) o += code_put(code_get(bytes[k], lens[k], &at), again + o);
-            slots++;
-            trips += o == lens[k] && !memcmp(again, bytes[k], o);
-        }
-        free(out), free(bytes), free(lens);
-    }
-    printf("msgcheck: %d files, %d identical\n", files, same);
-    printf("tokens: %d slots, %d round trip\n", slots, trips);
-    if (learn()) { /* the Steam text in the language learned from, against the game's */
-        int match = 0, strings = 0, missing[TAGS] = {0};
-        for (int i = 0, n = gfx_list_files(); i < n; i++) {
-            const GfxFile *f = gfx_file(i);
-            Msg m;
-            char base[64];
-            Lines l;
-            int slot = 1, *map;
-            const uint8_t *rom_msg = gfx_ends_with(f->path, ".msg") ? rt_rom_ensure_range(f->offset, f->size) : NULL;
-            if (!rom_msg || !msg_parse(rom_msg, f->size, &m)) continue;
-            base_name(f->path, base, sizeof base);
-            font = font_of(f->path), end_code = m.end;
-            if (!lines_read(RT_JAPAN ? "ja" : "en", base, &l)) continue;
-            if (RT_JAPAN) slot = 0;
-            if ((map = malloc((size_t)m.strings * sizeof *map))) map_lines(&m, &l, slot, map);
-            int fm = 0, fs = 0;
-            for (int s = 0; map && s < m.strings; s++) {
-                if (map[s] < 0) continue;
-                static uint8_t buf[TOKENS * 3 + 1];
-                const char *why = "";
-                size_t len;
-                const uint8_t *b = msg_slot(&m, s, slot, &len);
-                int got = encode_string(&m, s, slot, l.at[map[s]], l.at[map[s]], buf, sizeof buf, &why);
-                if (!got) continue; /* an empty line: the string keeps its text */
-                fs++;
-                fm += got == (int)len && !memcmp(buf, b, len);
-                for (int t = 0; got < 0 && t < tag_count; t++) missing[t] += why == tags[t];
-            }
-            if (fs && fm * 100 < fs * 95) printf("align: %s: %d of %d strings match\n", base, fm, fs);
-            match += fm, strings += fs;
-            free(map);
-            lines_free(&l);
-        }
-        int mapped = 0;
-        for (int t = 0; t < tag_count; t++) {
-            mapped += codes[0][0x10000 + t] || codes[1][0x10000 + t];
-            if (!codes[0][0x10000 + t] && !codes[1][0x10000 + t]) printf("align: tag <%s> unmapped (%d lines)\n", tags[t], missing[t]);
-        }
-        printf("align: tags %d/%d, english %d/%d\n", mapped, tag_count, match, strings);
-        const char *lang = getenv("EGG_STEAMTEXT_CHECK"); /* a language code: its letters the fonts lack */
-        if (strlen(lang) > 1) {
-            load_fonts(lang);
-            int need = 0, drawable = 0, lines = 0, encoded = 0;
-            static uint8_t seen[2][0x10000];
-            for (int i = 0, n = gfx_list_files(); i < n; i++) {
-                const GfxFile *f = gfx_file(i);
-                char base[64];
-                Lines l;
-                if (!gfx_ends_with(f->path, ".msg")) continue;
-                base_name(f->path, base, sizeof base);
-                font = font_of(f->path);
-                if (!lines_read(lang, base, &l)) continue;
-                for (int j = 0; j < l.count; j++) {
-                    static Tok t[TOKENS];
-                    static uint8_t buf[TOKENS * 3 + 1];
-                    const char *why;
-                    int nt = tokenize(l.at[j], t);
-                    for (int k = 0; k < nt; k++) {
-                        if (t[k].tag || letter_code(t[k].v) || seen[font][t[k].v]) continue;
-                        seen[font][t[k].v] = 1, need++;
-                        extras = 1;
-                        drawable += gfxfont_extra(font, t[k].v) >= 0;
-                        extras = 0;
-                    }
-                    extras = 1;
-                    lines++, encoded += encode(l.at[j], buf, sizeof buf, &why) > 0;
-                    extras = 0;
-                }
-                lines_free(&l);
-            }
-            printf("extra: %s: %d letters, %d drawable; %d of %d lines encode\n", lang, need, drawable, encoded, lines);
-        }
-    }
-    fflush(stdout);
-    exit(0);
-#endif
 }

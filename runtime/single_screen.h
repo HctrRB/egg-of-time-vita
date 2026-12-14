@@ -46,9 +46,7 @@ int ss_select_opens_menu(void);
 /* The game drew the SELECT button's label as "System settings" (patches.c): no label painted over it. */
 void ss_set_select_drawn(int drawn);
 void ss_state(RtStateIO *s); /* save states: whether the game drew it (optional, after ws_state) */
-/* Any thread: the virtual pad (vpad.c) belongs on screen now: the main screen shown alone, in play where the DS takes
- * no touch (the field and world map, the warp, the race, the Epoch's ride) and in their Classic-mode battles (a DS-mode
- * battle is played by touch). Set as each frame is composed. */
+/* Any thread: 1 when the main screen is shown alone in gameplay where the DS does not expect direct touch. */
 int ss_pad_wanted(void);
 /* A DS-mode battle shown on one screen: its menu, on the hidden bottom screen, is laid out over the picture
  * (battle_ui.c, drawn by display.c). Set by ss_compose. */

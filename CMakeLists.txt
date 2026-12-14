@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(EggOfTime C)
 
+if(NOT VITA)
+    message(FATAL_ERROR
+        "Egg of Time is exclusive to PlayStation Vita. "
+        "Configure with -DCMAKE_TOOLCHAIN_FILE=$ENV{VITASDK}/share/vita.toolchain.cmake")
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
@@ -8,111 +14,26 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-# 64-bit Android phones may use 16 KB memory pages: every library and program of the APK (SDL's too, so before
-# SDL's own folder) is laid out for them. The game library the phone builds needs nothing: TinyCC lays it out on
-# 64 KB pages, and runtime/elf_load.c maps it by the phone's own page size.
-if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
-    add_link_options(LINKER:-z,max-page-size=16384)
-endif()
-
-if(VITA)
-    set(EGG_MEDIA OFF CACHE BOOL "" FORCE)
-    set(EGG_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
-    set(EGG_SINGLE_SCREEN ON CACHE BOOL "" FORCE)
-    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-    set(SDL_STATIC ON CACHE BOOL "" FORCE)
-    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
-    set(SDL_VIDEO OFF CACHE BOOL "" FORCE)
-    set(SDL_GPU OFF CACHE BOOL "" FORCE)
-    set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
-    set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-    set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
-    set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
-    option(EGG_VITA_STACK_USAGE "Emit .su stack usage files on Vita" OFF)
-endif()
-
-# SDL3: an installed package (Windows SDK zip, Homebrew, distro), else built from the pinned source release
-# (Ubuntu 24.04 and other distros without SDL3 packages; needs the X11/Wayland/ALSA/PulseAudio development
-# packages for a usable window and sound).
-if(NOT ANDROID AND NOT VITA)
-    find_package(SDL3 CONFIG QUIET)
-endif()
-if(NOT SDL3_FOUND)
-    message(STATUS "SDL3 not installed: building SDL 3.4.18 from source")
-    include(FetchContent)
-    if(ANDROID) # SDLActivity loads libSDL3.so before libmain.so
-        set(SDL_SHARED ON CACHE BOOL "" FORCE)
-        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-    else()
-        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-        set(SDL_STATIC ON CACHE BOOL "" FORCE)
-    endif()
-    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(SDL3
-        URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
-        URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3)
-    FetchContent_MakeAvailable(SDL3)
-endif()
-
-# FFmpeg (libavformat, libavcodec, libavutil, libswscale, libswresample) plays the replacement cutscenes of movie
-# mods (runtime/movie.c): Windows, a shared build's folder in CMAKE_PREFIX_PATH (its DLLs are copied next to the
-# executable); macOS, Homebrew; Linux, the distro's development packages.
-# EGG_MEDIA=OFF builds without them (runtime/media_stubs.c: no movie, music or sound mods).
-option(EGG_MEDIA "Movie, music and sound mods (FFmpeg)" ON)
-set(FFMPEG_LIBRARIES)
-if(EGG_MEDIA)
-    find_path(FFMPEG_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
-    foreach(lib avformat avcodec avutil swscale swresample)
-        find_library(FFMPEG_${lib}_LIBRARY ${lib} REQUIRED)
-        list(APPEND FFMPEG_LIBRARIES ${FFMPEG_${lib}_LIBRARY})
-    endforeach()
-endif()
-
-# RetroAchievements (runtime/cheevos.c): rcheevos, built from its pinned source release, talks to the server through
-# libcurl: Windows, curl's official mingw build in CMAKE_PREFIX_PATH (its DLL is copied next to the executable);
-# macOS, the system's; Linux, the distro's development package.
-# EGG_RETROACHIEVEMENTS=OFF builds without them (runtime/cheevos_stubs.c: logged out).
-option(EGG_RETROACHIEVEMENTS "RetroAchievements (rcheevos, libcurl)" ON)
-if(EGG_RETROACHIEVEMENTS)
-find_package(CURL REQUIRED)
-include(FetchContent)
-FetchContent_Declare(rcheevos
-    URL https://github.com/RetroAchievements/rcheevos/archive/refs/tags/v12.5.0.tar.gz
-    URL_HASH SHA256=e6df83de4e18f0a19206e711e1e589624dcfcf6bf529c14f6dd2bb2d1ced983f)
-FetchContent_MakeAvailable(rcheevos)
-file(GLOB RCHEEVOS_SOURCES ${rcheevos_SOURCE_DIR}/src/*.c ${rcheevos_SOURCE_DIR}/src/rapi/*.c
-     ${rcheevos_SOURCE_DIR}/src/rcheevos/*.c ${rcheevos_SOURCE_DIR}/src/rhash/*.c)
-list(FILTER RCHEEVOS_SOURCES EXCLUDE REGEX "/(rc_libretro|cdreader|hash_disc|hash_zip|hash_encrypted|aes)\.c$")
-add_library(rcheevos STATIC ${RCHEEVOS_SOURCES})
-target_include_directories(rcheevos PUBLIC ${rcheevos_SOURCE_DIR}/include)
-# rc_client identifies the game by its hash; only cartridge hashes (the DS ROM's) are built.
-target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH RC_HASH_NO_DISC RC_HASH_NO_ZIP RC_HASH_NO_ENCRYPTED)
-target_compile_options(rcheevos PRIVATE -w)
-# rcheevos calls POSIX strdup and strncasecmp, which glibc hides under strict -std=c11: gnu11 for it.
-set_target_properties(rcheevos PROPERTIES C_EXTENSIONS ON)
-if(WIN32)
-    # rc_client's clock, mingw's clock_gettime, is in winpthreads: linked in statically, so no DLL beside the executable.
-    target_link_libraries(rcheevos PUBLIC -l:libwinpthread.a)
-endif()
-endif()
-
-# RecompLauncher's achievements (third_party/rl_achievements, used by runtime/local_achievements.c): reports the
-# game's achievements to the launcher as events when it started the game; does nothing otherwise. Events only:
-# events_only/rc_runtime.h stands in for the SDK's own rcheevos (see there).
-if(NOT VITA)
-add_library(rl_achievements STATIC third_party/rl_achievements/rl_achievements.c
-    third_party/rl_achievements/cjson/cJSON.c)
-target_include_directories(rl_achievements PUBLIC third_party/rl_achievements
-    PRIVATE third_party/rl_achievements/events_only third_party/rl_achievements/cjson)
-target_compile_options(rl_achievements PRIVATE -w)
-set_target_properties(rl_achievements PROPERTIES C_EXTENSIONS ON)
-endif()
-
-# The version the runtime gives RetroAchievements (its user agent); releases set it to their tag.
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+set(SDL_VIDEO OFF CACHE BOOL "" FORCE)
+set(SDL_GPU OFF CACHE BOOL "" FORCE)
+set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+option(EGG_VITA_STACK_USAGE "Emit .su stack usage files on Vita" OFF)
 set(EGG_VERSION "dev" CACHE STRING "Version of this build")
 
-set(RUNTIME_SOURCES_CORE
+include(FetchContent)
+FetchContent_Declare(SDL3
+    URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+    URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3)
+FetchContent_MakeAvailable(SDL3)
+
+set(RUNTIME_SOURCES
     runtime/main.c
     runtime/strips.c
     runtime/boot.c
@@ -131,10 +52,8 @@ set(RUNTIME_SOURCES_CORE
     runtime/hw.c
     runtime/inflate.c
     runtime/memory.c
-    runtime/sdat.c
     runtime/patches.c
     runtime/pxi.c
-    runtime/rompatch.c
     runtime/rt_dispatch.c
     runtime/sched.c
     runtime/snd.c
@@ -152,333 +71,100 @@ set(RUNTIME_SOURCES_CORE
     runtime/touch_menu.c
     runtime/screen_fit.c
     runtime/battle_ui.c
-    runtime/vpad.c
     runtime/steam_edges.c
     runtime/steam_text.c
     runtime/system_menu.c
     runtime/selftest.c
     runtime/single_screen.c
     runtime/thread.c
-    runtime/translation.c
     runtime/ui_buttons.c
-    runtime/button_art.c
     runtime/ui_font.c
     runtime/ui_text.c
     runtime/video.c
+    runtime/vita_gxm.c
     runtime/vita_prof.c
     runtime/widescreen.c
     runtime/movie_theater.c)
 
-set(RUNTIME_SOURCES_DESKTOP
-    runtime/android_files.c
-    runtime/gfx_dump.c
-    runtime/gfx_mod.c
-    runtime/local_achievements.c
-    runtime/sampler.c
-    runtime/second_display.c
-    runtime/shader.c
-    runtime/shader_glsl.c
-    runtime/sound_dump.c
-    runtime/steam_music.c
-    runtime/steam_presence.c)
-
-set(RUNTIME_SOURCES ${RUNTIME_SOURCES_CORE})
-if(VITA)
-    list(APPEND RUNTIME_SOURCES runtime/vita_gxm.c)
-else()
-    list(APPEND RUNTIME_SOURCES ${RUNTIME_SOURCES_DESKTOP})
-endif()
-if(EGG_MEDIA)
-    list(APPEND RUNTIME_SOURCES runtime/movie.c runtime/music.c runtime/sound_mod.c)
-else()
-    list(APPEND RUNTIME_SOURCES runtime/media_stubs.c)
-endif()
-if(EGG_RETROACHIEVEMENTS)
-    list(APPEND RUNTIME_SOURCES runtime/cheevos.c)
-else()
-    list(APPEND RUNTIME_SOURCES runtime/cheevos_stubs.c)
-endif()
-
-# Single screen mode: the boot and title screens laid out on the top screen, the top screen alone shown by
-# default, Classic (one-screen) battles by default. OFF keeps the DS's two-screen presentation and defaults,
-# for ports to devices with two screens.
-option(EGG_SINGLE_SCREEN "Lay the game out for one screen" ON)
-if(EGG_SINGLE_SCREEN)
-    set(EGG_SINGLE_SCREEN_VAL 1)
-else()
-    set(EGG_SINGLE_SCREEN_VAL 0)
-endif()
-
 add_library(egg_warnings INTERFACE)
 target_compile_options(egg_warnings INTERFACE
-    -Wall -Wextra -Wformat=2 -Wno-unused-parameter -fwrapv
-    $<$<AND:$<NOT:$<BOOL:${VITA}>>,$<BOOL:${EGG_RUNTIME_ONLY}>>:-Werror>)
+    -Wall -Wextra -Wformat=2 -Wno-unused-parameter -fwrapv)
 
-# EGG_RUNTIME_ONLY=ON builds the executable without the game library (no ROM needed): CI and releases, on
-# machines that must not hold ROM-derived data. A release builds the game library on the player's machine
-# (runtime/game_build.c, scripts/package.py).
-option(EGG_RUNTIME_ONLY "Build only the runtime executable (CI, releases)" OFF)
+add_executable(eggoftime ${RUNTIME_SOURCES})
+target_compile_definitions(eggoftime PRIVATE
+    EGG_SINGLE_SCREEN=1
+    EGG_VITA=1
+    EGG_VERSION="${EGG_VERSION}")
+target_compile_options(eggoftime PRIVATE
+    -O2 -g -DNDEBUG -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+    -ffunction-sections -fdata-sections -fno-strict-aliasing
+    $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
+target_link_options(eggoftime PRIVATE -Wl,--gc-sections)
+set_source_files_properties(
+    runtime/video.c runtime/spu.c runtime/vita_gxm.c runtime/hle_nitro.c
+    PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize;-DNDEBUG")
 
-if(ANDROID)
-    # The phone's game build: dsd's and the recompiler's C copies, and the game library's loader.
-    list(APPEND RUNTIME_SOURCES runtime/rom_extract.c runtime/recomp_project.c runtime/recomp_translate.c
-        runtime/recomp_gen.c runtime/elf_load.c)
-    add_library(eggoftime SHARED ${RUNTIME_SOURCES})
-    set_target_properties(eggoftime PROPERTIES OUTPUT_NAME "main")
-    target_link_libraries(eggoftime PRIVATE log android EGL GLESv2)
-    # The phone builds the game library itself (runtime/game_build.c) with TinyCC, run as a program: libtcc.so,
-    # an executable named like a library so that the APK installs it in the one folder Android lets an app run
-    # programs from. libtcc1.a is TCC's runtime library for the code it compiles. TinyCC is LGPL: it stays a
-    # separate program, and android/build_apk.py packs its licence.
-    include(FetchContent)
-    FetchContent_Declare(tinycc
-        GIT_REPOSITORY https://repo.or.cz/tinycc.git
-        GIT_TAG 79ba990875c3c316f8cd06672896063e38f40887)
-    FetchContent_MakeAvailable(tinycc)
-    set(TINYCC_SOURCE_DIR ${tinycc_SOURCE_DIR} CACHE INTERNAL "TinyCC's source, for android/build_apk.py")
-    if(ANDROID_ABI STREQUAL "arm64-v8a")
-        set(TCC_TARGET TCC_TARGET_ARM64)
-        set(TCC_INTERP /system/bin/linker64)
-        set(TCC_RUNTIME ${tinycc_SOURCE_DIR}/lib/lib-arm64.c)
-    else()
-        set(TCC_TARGET TCC_TARGET_ARM TCC_ARM_EABI TCC_ARM_VFP)
-        set(TCC_INTERP /system/bin/linker)
-        set(TCC_RUNTIME ${tinycc_SOURCE_DIR}/lib/armeabi.c)
-        set(TCC_RUNTIME_FLAGS -marm) # its assembly is ARM code, not Thumb (the NDK's default)
-    endif()
-    file(WRITE ${CMAKE_BINARY_DIR}/tcc/config.h
-        "#define TCC_VERSION \"0.9.28rc\"\n#define CONFIG_TCCDIR \".\"\n#define TARGETOS_ANDROID 1\n"
-        "#define CONFIG_TCC_ELFINTERP \"${TCC_INTERP}\"\n#define CONFIG_TCC_SYSINCLUDEPATHS \"{B}/include\"\n"
-        "#define CONFIG_TCC_LIBPATHS \"{B}\"\n#define CONFIG_TCC_CRTPREFIX \"{B}\"\n#define CONFIG_TCC_PIE 1\n")
-    add_executable(egg_tcc ${tinycc_SOURCE_DIR}/tcc.c)
-    target_compile_definitions(egg_tcc PRIVATE ONE_SOURCE=1 ${TCC_TARGET})
-    target_include_directories(egg_tcc PRIVATE ${CMAKE_BINARY_DIR}/tcc ${tinycc_SOURCE_DIR})
-    target_compile_options(egg_tcc PRIVATE -w)
-    target_link_libraries(egg_tcc PRIVATE dl m)
-    set_target_properties(egg_tcc PROPERTIES OUTPUT_NAME "libtcc.so" SUFFIX "")
-    add_library(tcc1 STATIC ${tinycc_SOURCE_DIR}/lib/libtcc1.c ${TCC_RUNTIME})
-    target_include_directories(tcc1 PRIVATE ${CMAKE_BINARY_DIR}/tcc ${tinycc_SOURCE_DIR}/include)
-    target_compile_options(tcc1 PRIVATE -w ${TCC_RUNTIME_FLAGS})
-    add_dependencies(eggoftime egg_tcc tcc1)
-else()
-    add_executable(eggoftime ${RUNTIME_SOURCES})
-endif()
-# The executable exports the runtime (RT_API in runtime/recomp.h) to the game library; on Windows that also
-# writes its import library, libeggoftime.a, which the game library links against.
-if(NOT ANDROID AND NOT VITA)
-set_target_properties(eggoftime PROPERTIES OUTPUT_NAME "Egg of Time" ENABLE_EXPORTS ON
-    IMPORT_PREFIX "" IMPORT_SUFFIX ".a" ARCHIVE_OUTPUT_NAME "libeggoftime")
-endif()
-if(WIN32)
-    target_link_options(eggoftime PRIVATE -Wl,--export-all-symbols)
-    # Executable icon (also used by SDL for the window and taskbar).
-    enable_language(RC)
-    target_sources(eggoftime PRIVATE res/icon.rc)
-endif()
-target_compile_definitions(eggoftime PRIVATE EGG_SINGLE_SCREEN=${EGG_SINGLE_SCREEN_VAL})
-if(VITA)
-    target_compile_definitions(eggoftime PRIVATE EGG_VITA=1)
-    target_compile_options(eggoftime PRIVATE
-        -O2 -g -DNDEBUG -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
-        -ffunction-sections -fdata-sections -fno-strict-aliasing
-        $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
-    target_link_options(eggoftime PRIVATE -Wl,--gc-sections)
-    set_source_files_properties(
-        runtime/video.c runtime/spu.c runtime/vita_gxm.c runtime/hle_nitro.c
-        PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize;-DNDEBUG"
-    )
-endif()
-target_link_libraries(eggoftime PRIVATE egg_warnings)
-if(EGG_MEDIA)
-    target_include_directories(eggoftime PRIVATE ${FFMPEG_INCLUDE_DIR})
-endif()
-target_compile_definitions(eggoftime PRIVATE EGG_VERSION="${EGG_VERSION}")
-target_link_libraries(eggoftime PRIVATE SDL3::SDL3 ${FFMPEG_LIBRARIES})
-if(VITA)
-    target_link_libraries(eggoftime PRIVATE
-        SceGxm_stub SceDisplay_stub SceKernelDmacMgr_stub ScePower_stub
-        SceCommonDialog_stub SceCtrl_stub SceTouch_stub SceAudio_stub SceAudioIn_stub)
-endif()
-# The renderer's strip pool test (tools/strips_test.c), built on request.
-if(NOT ANDROID AND NOT VITA)
-    add_executable(strips_test EXCLUDE_FROM_ALL tools/strips_test.c runtime/strips.c)
-    target_link_libraries(strips_test PRIVATE SDL3::SDL3)
-    # The phone's game build steps against dsd and recomp.py (tools/gen_test.c), built on request.
-    add_executable(gen_test EXCLUDE_FROM_ALL tools/gen_test.c runtime/rom_extract.c runtime/recomp_project.c
-        runtime/recomp_gen.c runtime/recomp_translate.c)
-    target_link_libraries(gen_test PRIVATE SDL3::SDL3)
-    # The resume state's start-up decision (tools/resume_test.c), built on request.
-    add_executable(resume_test EXCLUDE_FROM_ALL tools/resume_test.c runtime/resume_files.c)
-    target_link_libraries(resume_test PRIVATE SDL3::SDL3)
-    # The one-screen DS battle UI on captured bottom screens (tools/battle_ui_test.c), built on request.
-    add_executable(battle_ui_test EXCLUDE_FROM_ALL tools/battle_ui_test.c runtime/battle_ui.c runtime/ui_panel.c runtime/ui_font.c)
-    target_link_libraries(battle_ui_test PRIVATE SDL3::SDL3)
-    # The steel System Settings screen on a fake menu (tools/touch_menu_test.c), built on request.
-    add_executable(touch_menu_test EXCLUDE_FROM_ALL tools/touch_menu_test.c runtime/touch_menu.c runtime/battle_ui.c
-        runtime/ui_panel.c)
-    target_link_libraries(touch_menu_test PRIVATE SDL3::SDL3)
-    # The Android layouts' geometry (tools/layout_test.c), built on request.
-    add_executable(layout_test EXCLUDE_FROM_ALL tools/layout_test.c runtime/screen_fit.c runtime/vpad.c runtime/second_display.c)
-    target_link_libraries(layout_test PRIVATE SDL3::SDL3)
-    # Vita port geometry, atomic save, and telemetry histogram test (tools/vita_port_test.c), built on request.
-    add_executable(vita_port_test EXCLUDE_FROM_ALL tools/vita_port_test.c runtime/screen_fit.c runtime/card.c runtime/vita_prof.c)
-    target_link_libraries(vita_port_test PRIVATE SDL3::SDL3)
-endif()
-if(NOT VITA)
-    target_link_libraries(eggoftime PRIVATE rl_achievements)
-endif()
-if(EGG_RETROACHIEVEMENTS)
-    target_link_libraries(eggoftime PRIVATE rcheevos CURL::libcurl)
-endif()
-if(UNIX OR VITA)
-    target_link_libraries(eggoftime PRIVATE m)
-endif()
-if(UNIX AND NOT APPLE AND NOT ANDROID)
-    # Only $ORIGIN, not the build machine's library folders: the Linux release keeps FFmpeg next to the executable.
-    set_target_properties(eggoftime PROPERTIES
-        BUILD_WITH_INSTALL_RPATH ON
-        INSTALL_RPATH "$ORIGIN")
-endif()
+target_link_libraries(eggoftime PRIVATE
+    egg_warnings
+    SDL3::SDL3
+    SceGxm_stub SceDisplay_stub SceKernelDmacMgr_stub ScePower_stub
+    SceCommonDialog_stub SceCtrl_stub SceTouch_stub SceAudio_stub SceAudioIn_stub
+    m)
 
-if(WIN32 AND TARGET SDL3::SDL3-shared)
-    add_custom_command(TARGET eggoftime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3-shared> $<TARGET_FILE_DIR:eggoftime>)
-endif()
-if(WIN32 AND EGG_MEDIA)
-    get_filename_component(FFMPEG_ROOT ${FFMPEG_INCLUDE_DIR} DIRECTORY)
-    file(GLOB FFMPEG_DLLS ${FFMPEG_ROOT}/bin/avformat-*.dll ${FFMPEG_ROOT}/bin/avcodec-*.dll ${FFMPEG_ROOT}/bin/avutil-*.dll
-         ${FFMPEG_ROOT}/bin/swscale-*.dll ${FFMPEG_ROOT}/bin/swresample-*.dll)
-    if(FFMPEG_DLLS)
-        add_custom_command(TARGET eggoftime POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:eggoftime>)
-    endif()
-endif()
-if(WIN32 AND EGG_RETROACHIEVEMENTS)
-    get_filename_component(CURL_ROOT_DIR ${CURL_INCLUDE_DIRS} DIRECTORY)
-    file(GLOB CURL_DLLS ${CURL_ROOT_DIR}/bin/libcurl*.dll)
-    if(CURL_DLLS)
-        add_custom_command(TARGET eggoftime POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CURL_DLLS} $<TARGET_FILE_DIR:eggoftime>)
-    endif()
-endif()
+set(_saved_prog_mode "${CMAKE_FIND_ROOT_PATH_MODE_PROGRAM}")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM "${_saved_prog_mode}")
 
-# The Steam helper (tools/steam_helper): a 32-bit program that loads the player's Steam copy's steam_api.dll, built
-# with the same compiler for 32-bit Windows (llvm-mingw targets both), next to the executable.
-if(WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang")
-    set(EGG_STEAM_HELPER $<TARGET_FILE_DIR:eggoftime>/egg-steam.exe)
-    add_custom_command(TARGET eggoftime POST_BUILD
-        COMMAND ${CMAKE_C_COMPILER} --target=i686-w64-mingw32 -O2 -Wall -Wextra -mwindows -s
-                -o ${EGG_STEAM_HELPER} ${CMAKE_SOURCE_DIR}/tools/steam_helper/egg_steam.c -lshell32
-        COMMENT "Building the Steam helper (32-bit)")
-endif()
-
-# Movie, music, sound, translation, shader and graphics mods: empty mods/cutscenes, mods/music, mods/sounds,
-# mods/translation, mods/shaders and mods/graphics folders next to the executable, each with a readme (the list of file names, or how
-# to use the folder).
-if(NOT VITA)
-add_custom_command(TARGET eggoftime POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/cutscenes
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/cutscenes/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/cutscenes
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/music
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/music/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/music
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/sounds
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/sounds/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/sounds
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/translation
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/translation/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/translation
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/shaders
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/shaders/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/shaders
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:eggoftime>/mods/graphics
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/res/mods/graphics/readme.txt
-            $<TARGET_FILE_DIR:eggoftime>/mods/graphics)
-endif()
-
-# Slang shader mods run in librashader (runtime/shader.c), loaded at run time: a librashader library given here
-# (librashader.dll / .so / .dylib) is copied next to the executable.
-set(EGG_LIBRASHADER "" CACHE FILEPATH "librashader library to put next to the executable (Slang shaders)")
-if(EGG_LIBRASHADER)
-    get_filename_component(LIBRASHADER_EXT ${EGG_LIBRASHADER} LAST_EXT)
-    add_custom_command(TARGET eggoftime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${EGG_LIBRASHADER}
-                $<TARGET_FILE_DIR:eggoftime>/librashader${LIBRASHADER_EXT})
-endif()
-
-if(EGG_RUNTIME_ONLY OR ANDROID) # Android: the phone builds the game library (runtime/game_build.c)
-    return()
-endif()
-
-if(VITA)
-    set(_saved_prog_mode "${CMAKE_FIND_ROOT_PATH_MODE_PROGRAM}")
-    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM "${_saved_prog_mode}")
-else()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-endif()
-
-# Recompiled game code. Needs the dsd project (extract/ + config/) from NOTES.md. EGG_EXTRACT picks the extraction:
-# the game library is built for the version of the game it holds, and refuses to start with another's ROM.
-set(EGG_EXTRACT "${CMAKE_SOURCE_DIR}/extract" CACHE PATH "dsd extraction of the ROM to recompile")
-set(GEN_DIR ${CMAKE_BINARY_DIR}/gen)
-set(RECOMP_DIR ${CMAKE_SOURCE_DIR}/tools/recomp)
-file(GLOB_RECURSE RECOMP_CONFIG ${CMAKE_SOURCE_DIR}/config/*.txt)
+# Recompiled game code from the dsd ROM extraction (extract-eu/ + config/).
+set(EGG_EXTRACT "${CMAKE_CURRENT_SOURCE_DIR}/extract-eu" CACHE PATH "dsd extraction of the ROM to recompile")
+set(GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
+set(RECOMP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tools/recomp)
+file(GLOB_RECURSE RECOMP_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/config/*.txt)
 file(GLOB RECOMP_INPUTS ${RECOMP_DIR}/*.py ${RECOMP_DIR}/*.txt)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RECOMP_INPUTS} ${RECOMP_CONFIG})
 execute_process(
-    COMMAND ${Python3_EXECUTABLE} -I ${RECOMP_DIR}/recomp.py ${CMAKE_SOURCE_DIR} ${GEN_DIR} --extract ${EGG_EXTRACT}
+    COMMAND ${Python3_EXECUTABLE} -I ${RECOMP_DIR}/recomp.py ${CMAKE_CURRENT_SOURCE_DIR} ${GEN_DIR} --extract ${EGG_EXTRACT}
     RESULT_VARIABLE recomp_result)
 if(NOT recomp_result EQUAL 0)
     message(FATAL_ERROR "recompiler failed")
 endif()
 include(${GEN_DIR}/sources.cmake)
 
-if(VITA)
-    add_library(egg_vita_game OBJECT ${GEN_SOURCES})
-    target_include_directories(egg_vita_game PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${GEN_DIR})
-    target_compile_definitions(egg_vita_game PRIVATE RT_GAME_LIB EGG_VITA=1)
-    target_compile_options(egg_vita_game PRIVATE
-        -O2 -g -DNDEBUG -w -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
-        -ffunction-sections -fdata-sections -fno-strict-aliasing -fwrapv
-        $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
-    target_sources(eggoftime PRIVATE $<TARGET_OBJECTS:egg_vita_game>)
-    target_link_options(eggoftime PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/eggoftime.map")
-    include("${VITASDK}/share/vita.cmake" REQUIRED)
-    vita_create_self(eggoftime.self eggoftime)
-    set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12" CACHE STRING "vita-mksfoex flags" FORCE)
-    set(VITA_LIVEAREA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/vita/sce_sys")
-    set(VITA_LIVEAREA_FILES
-        "${VITA_LIVEAREA_DIR}/icon0.png"
-        "${VITA_LIVEAREA_DIR}/pic0.png"
-        "${VITA_LIVEAREA_DIR}/livearea/contents/bg0.png"
-        "${VITA_LIVEAREA_DIR}/livearea/contents/startup.png"
-        "${VITA_LIVEAREA_DIR}/livearea/contents/template.xml")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${VITA_LIVEAREA_FILES})
-    file(COPY "${VITA_LIVEAREA_DIR}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
-    set(_vita_pack_flags
-        "-a sce_sys/icon0.png=sce_sys/icon0.png -a sce_sys/pic0.png=sce_sys/pic0.png -a sce_sys/livearea/contents/bg0.png=sce_sys/livearea/contents/bg0.png -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png -a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml")
-    set(EGG_VITA_STEAM_RESOURCES "" CACHE FILEPATH "Optional trimmed Steam resources.bin packaged as app0:resources.bin")
-    if(EGG_VITA_STEAM_RESOURCES AND EXISTS "${EGG_VITA_STEAM_RESOURCES}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EGG_VITA_STEAM_RESOURCES}")
-        configure_file("${EGG_VITA_STEAM_RESOURCES}" "${CMAKE_CURRENT_BINARY_DIR}/resources.bin" COPYONLY)
-        set(_vita_pack_flags "${_vita_pack_flags} -a resources.bin=resources.bin")
-        message(STATUS "Vita VPK: bundling app0:resources.bin from ${EGG_VITA_STEAM_RESOURCES}")
-    endif()
-    set(VITA_PACK_VPK_FLAGS "${_vita_pack_flags}" CACHE STRING "vita-pack-vpk flags" FORCE)
-    vita_create_vpk(eggoftime.vpk EGGT00001 eggoftime.self
-        VERSION 01.00 NAME "Egg of Time")
-else()
-    # The game library: the recompiled code, in game/ next to the executable, loaded at start (rt_game_load). Release
-    # builds make it on the player's machine instead (runtime/game_build.c); this target is the same build.
-    add_library(eggoftime_game MODULE ${GEN_SOURCES})
-    set_target_properties(eggoftime_game PROPERTIES PREFIX "" OUTPUT_NAME "eggoftime_game"
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/game LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/game)
-    target_include_directories(eggoftime_game PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${GEN_DIR})
-    target_compile_definitions(eggoftime_game PRIVATE RT_GAME_LIB)
-    # Generated code: huge functions with many labels; keep optimisation moderate so builds stay fast.
-    target_compile_options(eggoftime_game PRIVATE -O1 -w -fwrapv)
-    target_link_libraries(eggoftime_game PRIVATE eggoftime)
+add_library(egg_vita_game OBJECT ${GEN_SOURCES})
+target_include_directories(egg_vita_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/runtime ${GEN_DIR})
+target_compile_definitions(egg_vita_game PRIVATE RT_GAME_LIB EGG_SINGLE_SCREEN=1 EGG_VITA=1)
+target_compile_options(egg_vita_game PRIVATE
+    -O2 -g -DNDEBUG -w -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+    -ffunction-sections -fdata-sections -fno-strict-aliasing -fwrapv
+    $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
+target_sources(eggoftime PRIVATE $<TARGET_OBJECTS:egg_vita_game>)
+target_link_options(eggoftime PRIVATE "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/eggoftime.map")
+
+include("${VITASDK}/share/vita.cmake" REQUIRED)
+vita_create_self(eggoftime.self eggoftime)
+set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12" CACHE STRING "vita-mksfoex flags" FORCE)
+
+set(VITA_LIVEAREA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/vita/sce_sys")
+set(VITA_LIVEAREA_FILES
+    "${VITA_LIVEAREA_DIR}/icon0.png"
+    "${VITA_LIVEAREA_DIR}/pic0.png"
+    "${VITA_LIVEAREA_DIR}/livearea/contents/bg0.png"
+    "${VITA_LIVEAREA_DIR}/livearea/contents/startup.png"
+    "${VITA_LIVEAREA_DIR}/livearea/contents/template.xml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${VITA_LIVEAREA_FILES})
+file(COPY "${VITA_LIVEAREA_DIR}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+set(_vita_pack_flags
+    "-a sce_sys/icon0.png=sce_sys/icon0.png -a sce_sys/pic0.png=sce_sys/pic0.png -a sce_sys/livearea/contents/bg0.png=sce_sys/livearea/contents/bg0.png -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png -a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml")
+
+set(EGG_VITA_STEAM_RESOURCES "" CACHE FILEPATH "Optional trimmed Steam resources.bin packaged as app0:resources.bin")
+if(EGG_VITA_STEAM_RESOURCES AND EXISTS "${EGG_VITA_STEAM_RESOURCES}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EGG_VITA_STEAM_RESOURCES}")
+    configure_file("${EGG_VITA_STEAM_RESOURCES}" "${CMAKE_CURRENT_BINARY_DIR}/resources.bin" COPYONLY)
+    set(_vita_pack_flags "${_vita_pack_flags} -a resources.bin=resources.bin")
+    message(STATUS "Vita VPK: bundling app0:resources.bin from ${EGG_VITA_STEAM_RESOURCES}")
 endif()
+set(VITA_PACK_VPK_FLAGS "${_vita_pack_flags}" CACHE STRING "vita-pack-vpk flags" FORCE)
+
+vita_create_vpk(eggoftime.vpk EGGT00001 eggoftime.self
+    VERSION 01.00 NAME "Egg of Time")

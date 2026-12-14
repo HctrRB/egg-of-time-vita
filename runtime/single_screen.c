@@ -154,7 +154,6 @@
 #include "system_menu.h"
 #include "ui_font.h"
 #include "video.h"
-#include "vpad.h"
 
 enum { SCENE_OTHER, SCENE_LOGOS, SCENE_TITLE, SCENE_SETTINGS, SCENE_NAMING, SCENE_FIELD, SCENE_WARP, SCENE_OVERWORLD, SCENE_MENU, SCENE_EQUIP, SCENE_ITEMS, SCENE_TECHS, SCENE_BESTIARY, SCENE_OPTIONS, SCENE_PARTY, SCENE_SAVE, SCENE_SHOP, SCENE_RACE, SCENE_EPOCH_RIDE, SCENE_AGES, SCENE_ARENA, SCENE_TRAIN, SCENE_TRAIN_ITEMS, SCENE_TRAIN_ERA, SCENE_ARENA_SHOP, SCENE_ARENA_PREP, SCENE_ARENA_BATTLE, SCENE_ARENA_RESULT, SCENE_CREDITS, SCENE_CLEAR, SCENE_EXTRAS, SCENE_THEATER, SCENE_GALLERY, SCENE_MUSIC, SCENE_DOJO, SCENE_ITEM_BOOK, SCENE_ENDINGS, SCENE_ATLAS, SCENE_MAP_VIEW };
 typedef struct Scene { int kind; uint32_t obj; } Scene;
@@ -406,11 +405,7 @@ static SDL_AtomicInt turned_off;
 int ss_enabled(void) { return EGG_SINGLE_SCREEN && !SDL_GetAtomicInt(&turned_off); }
 void ss_set_enabled(int on) { SDL_SetAtomicInt(&turned_off, !on); }
 int ss_main_alone(void) { return ss_enabled() && display_main_only(); }
-#if defined(__ANDROID__) || defined(EGG_VITA)
 int ss_classic_only(void) { return 0; }
-#else
-int ss_classic_only(void) { return ss_main_alone() && !vpad_enabled(); } /* EGG_VPAD=1: as on Android (tests) */
-#endif
 
 /* Game Mode held at Classic while ss_classic_only: set each frame outside battle (overlay 3), so a Game Mode
  * chosen with both screens shown goes back to Classic once the layout shows the main screen alone again; the
@@ -601,7 +596,7 @@ static void compose_title(uint32_t *main, const uint32_t *top, const uint32_t *b
         if (f > 16) f = 16;
         uint32_t v = 255u * (uint32_t)(16 - f) / 16;
         /* A phone (the virtual pad) without a gamepad connected: the DS's own words, a tap starts. */
-        const char *prompt = ui_text_in(ui_game_language(), vpad_enabled() && !SDL_HasGamepad() ? "Touch to Start" : "Press any button to start");
+        const char *prompt = ui_text_in(ui_game_language(), "Press any button to start");
         ui_draw_text(main, prompt, FREE_CX - ui_text_width(prompt) / 2, FREE_CY - 4, BLACK | v << 16 | v << 8 | v);
         return;
     }
@@ -694,7 +689,7 @@ static void relabel_select(uint32_t *main, int y) {
 #define TOUCH_DESC_X1 246
 #define TOUCH_DESC_Y0 87
 #define TOUCH_DESC_Y1 185 /* the last row inside the box (Classic's text runs lower) */
-#define TOUCH_MODE_TEXT "Touch mode rebuilds the touch screen for a single screen, with modernized battle buttons for easy use.\nIf your device has a second screen, it works like the original DS mode, with the Touch Screen on it."
+#define TOUCH_MODE_TEXT "Touch mode rebuilds the touch screen for a single screen, with modernized battle buttons for easy use."
 #define CLASSIC_MODE_TEXT "Classic mode utilizes the classic cursor menus. Move between options with the digital gamepad."
 #define CURSOR_GREEN 0xFFADC618u /* the Game Mode row's cursor frame, (24, 198, 173) */
 /* A letter's pixel or its black outline, on the steel and granite (whose own pixels are 57-123; outlines fade to 53, letters to 132). */
@@ -2275,10 +2270,8 @@ static void compose_ages(uint32_t *main, const uint32_t *top, const uint32_t *sh
  * top screen and a tap touches it: without it a phone could not leave the map. */
 enum { MAP_B_X = 224, MAP_B_Y = 168, MAP_B_W = 32, MAP_B_H = 24 };
 static void compose_map_view(uint32_t *main, const uint32_t *top, const uint32_t *bottom) {
+    (void)bottom;
     blit(main, 0, 0, top, 0, 0, SCREEN_W, SCREEN_H);
-    if (!vpad_enabled()) return;
-    blit(main, MAP_B_X, MAP_B_Y, bottom, MAP_B_X, MAP_B_Y, MAP_B_W, MAP_B_H);
-    add_tap(MAP_B_X, MAP_B_Y, MAP_B_X + MAP_B_W, MAP_B_Y + MAP_B_H, SS_TAP_TOUCH, MAP_B_X + MAP_B_W / 2, MAP_B_Y + MAP_B_H / 2);
 }
 
 /* Whether a screen is one plain colour. */
@@ -2506,7 +2499,7 @@ static Scene ss_prepare_frame(int *paused_out, int *play_out, int *settings_out,
                sc.kind == SCENE_EPOCH_RIDE;
     uint32_t cfg = rt_r32(CONFIG);
     int classic = cfg >> 24 == 0x02 && (rt_r8(cfg + 2) & 0x80u); /* Game Mode: a battle's interface */
-    SDL_SetAtomicInt(&pad_wanted, (ss_main_alone() || display_portrait() || display_second_display()) && play && (!rt_overlay_resident(3) /* a battle */ || classic));
+    SDL_SetAtomicInt(&pad_wanted, ss_main_alone() && play && (!rt_overlay_resident(3) /* a battle */ || classic));
     /* the results ("Earned 6 EXP."): no menu left. The flag can come before a menu is done with (an enemy felled by
      * a counter while a member's target choice was open: the game still takes it), so not while one is commanded. */
     int won = rt_overlay_resident(3) && rt_r8(BATTLE_WON) && rt_r8(BATTLE_ACTING) > 2;
@@ -2533,13 +2526,8 @@ static int ss_compose_scene(Scene sc, int paused, int play, int settings, uint32
     o_main = main, o_map = NULL, o_pending = origin, o_under = under, o_top = top, o_bottom = bottom, o_taps = taps;
     *from = SS_FROM_NONE;
     if (settings && (uint32_t)SDL_GetAtomicInt(&select_drawn) != sc.obj) relabel_select(bottom, sc.kind == SCENE_OPTIONS ? OPTIONS_SELECT_Y : SET_BUTTONS.y0);
-#ifdef EGG_VITA
     if (settings && sc.kind == SCENE_SETTINGS && ss_main_alone() && !ss_classic_only())
         relabel_touch(top, bottom, rt_r8(sc.obj + SETTINGS_ROW_SHOWN) == 0);
-#else
-    if (settings && sc.kind == SCENE_SETTINGS && vpad_enabled() && !ss_classic_only())
-        relabel_touch(top, bottom, rt_r8(sc.obj + SETTINGS_ROW_SHOWN) == 0);
-#endif
     int map_ok = ss_enabled() && (sc.kind == SCENE_FIELD || sc.kind == SCENE_OVERWORLD) &&
                  !rt_overlay_resident(3) /* a battle */ && map_panel_shown(bottom);
     SDL_SetAtomicInt(&minimap_rows, map_ok ? video_box_top() : 0);
@@ -2769,7 +2757,7 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         int f = (mb >> 14) == 2 ? (mb & 31) : 0;
         if (f > 16) f = 16;
         uint32_t v = 255u * (uint32_t)(16 - f) / 16u;
-        const char *prompt = ui_text_in(ui_game_language(), vpad_enabled() && !SDL_HasGamepad() ? "Touch to Start" : "Press any button to start");
+        const char *prompt = ui_text_in(ui_game_language(), "Press any button to start");
         static uint32_t prompt_strip[SCREEN_W * (UI_FONT_H + 4)];
         const int sh = UI_FONT_H + 2;
         memset(prompt_strip, 0, (size_t)SCREEN_W * (size_t)sh * sizeof(uint32_t));

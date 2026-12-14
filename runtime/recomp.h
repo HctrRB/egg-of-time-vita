@@ -9,14 +9,8 @@
 #error "EggOfTime assumes a little-endian host"
 #endif
 
-/* The game code (gen/) is a library of its own, built on the player's machine from their ROM (runtime/game_build.c):
- * it imports the runtime functions and data marked RT_API from the executable, which exports them. Bump
- * RT_API_VERSION whenever this interface changes, so a game library built for another runtime is rebuilt. */
-#if defined(RT_GAME_LIB) && defined(_WIN32)
-#define RT_API __declspec(dllimport)
-#else
+/* Static game library interface (gen/ statically linked into the PS Vita executable). */
 #define RT_API
-#endif
 #define RT_API_VERSION 2
 
 enum { RT_RET_STACK = 1024, RT_IRQ_NEST = 4 };

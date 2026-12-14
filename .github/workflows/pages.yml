@@ -1,0 +1,115 @@
+name: Deploy Web Hub to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "web/**"
+      - ".github/workflows/pages.yml"
+  release:
+    types:
+      - published
+      - edited
+      - released
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag to sync (defaults to latest)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-site:
+    if: >
+      github.event_name != 'release' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Stage static site
+        run: |
+          mkdir -p _site
+          cp -R web/. _site/
+
+      - name: Sync latest GitHub Release metadata into _site/release.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${EVENT_TAG}}"
+          RAW_JSON="$(mktemp)"
+          if [[ -n "${TAG}" ]]; then
+            gh api "repos/${REPO}/releases/tags/${TAG}" > "${RAW_JSON}" || echo "{}" > "${RAW_JSON}"
+          else
+            gh api "repos/${REPO}/releases/latest" > "${RAW_JSON}" || echo "{}" > "${RAW_JSON}"
+          fi
+          python3 - "${RAW_JSON}" "_site/release.json" <<'PY'
+          import json, sys
+
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          if not isinstance(data, dict) or not data.get("tag_name"):
+              out = {"available": False, "tag_name": None, "assets": []}
+          else:
+              assets = [
+                  {
+                      "name": a.get("name", ""),
+                      "size": a.get("size", 0),
+                      "browser_download_url": a.get("browser_download_url", ""),
+                  }
+                  for a in data.get("assets", [])
+                  if isinstance(a, dict)
+              ]
+              out = {
+                  "available": True,
+                  "tag_name": data.get("tag_name"),
+                  "name": data.get("name") or data.get("tag_name"),
+                  "published_at": data.get("published_at"),
+                  "html_url": data.get("html_url"),
+                  "zipball_url": data.get("zipball_url"),
+                  "assets": assets,
+              }
+
+          with open(sys.argv[2], "w", encoding="utf-8") as fh:
+              json.dump(out, fh, indent=2)
+              fh.write("\n")
+          print("Synced release.json:", out.get("tag_name"), "assets:", len(out.get("assets", [])))
+          PY
+          rm -f "${RAW_JSON}"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build-site
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

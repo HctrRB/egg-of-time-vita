@@ -13,13 +13,10 @@
 _Noreturn void rt_fatal(CPU *cpu, const char *fmt, ...) RT_PRINTF(2, 3);
 void rt_log(const char *fmt, ...) RT_PRINTF(1, 2);
 
-/* Folders, each with its trailing separator. The install folder holds the executable and kit/; the data folder
- * holds what the runtime writes or the player adds: rom/ (ROM, saves, save states), game/, eggoftime.ini and mods/.
- * They are the same folder, except in an AppImage, which is read-only: there the data folder is
- * $XDG_DATA_HOME/EggOfTime/ (~/.local/share/EggOfTime/), with mods/ made on the first start. */
+/* PS Vita directories, each with its trailing separator: app0: (read-only VPK bundle) and
+ * ux0:data/eggoftime/ (ROM, saves, save states, eggoftime.ini, controls.ini, optional resources.bin). */
 const char *rt_install_dir(void);
 const char *rt_data_dir(void);
-void rt_set_data_dir(const char *dir); /* Android: the data folder moves (the shared folder, access given); log reopened */
 
 /* ---- memory.c ---- */
 #define RT_SHARED_WRAM_SIZE 0x8000u
@@ -166,7 +163,7 @@ typedef struct RtRom {
     size_t size;
     char path[1024];      /* the ROM file */
     char save_path[1024]; /* cartridge backup memory file: ROM path with .sav */
-    char state_path[1024]; /* save state (F5/F7): ROM path with .state */
+    char state_path[1024]; /* quick save state: ROM path with .state */
     char code[5];         /* game code of the dump as loaded (a translation's patched copy may change the header's) */
     uint8_t hdr[0x200];   /* cached DS cartridge header */
     const uint8_t *more;  /* card addresses more_at.. past the ROM: files served from elsewhere (steam_text.c); NULL none */

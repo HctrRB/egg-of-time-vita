@@ -70,7 +70,7 @@ void ch_frame(uint32_t keys) {
 }
 
 int ch_shown(void) {
-    return SDL_GetAtomicInt(&prompt_shown) && (!SDL_HasGamepad() || controls_icons_shown() != CTL_ICONS_NINTENDO);
+    return SDL_GetAtomicInt(&prompt_shown);
 }
 
 int ch_lines(const char *lines[], int max) {
@@ -81,8 +81,7 @@ int ch_lines(const char *lines[], int max) {
     if (!ch_shown() || max < 1) return 0;
     lines[n++] = ui_text("Code buttons");
     for (size_t i = 0; i < SDL_arraysize(order) && n < max; i++) {
-        const char *input = SDL_HasGamepad() ? controls_pad_label(order[i]) : controls_key_label(order[i]);
-        snprintf(text[i], sizeof text[i], "%s: %s", names[i], input);
+        snprintf(text[i], sizeof text[i], "%s: %s", names[i], controls_pad_label(order[i]));
         lines[n++] = text[i];
     }
     return n;

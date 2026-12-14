@@ -23,6 +23,8 @@ eggoftime_perf.log
 /extract-*/
 /build-*/
 /dist-vita/
+/dist-builder/
+/screenshots/
 *.vpk
 *.self
 *.velf

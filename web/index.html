@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Egg of Time — PlayStation Vita Port</title>
+  <meta name="description" content="Native static recompilation of Chrono Trigger (Nintendo DS) for PlayStation Vita with direct SceGxm 960x544 rendering, ARM NEON, 3-core SMP, and browser ROM/Steam tools.">
+  <link rel="icon" type="image/png" href="assets/brand/egg-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <img class="brand-icon" src="assets/brand/egg-icon.png" alt="Egg of Time">
+        <span>
+          <span class="brand-title">Egg of Time</span>
+          <span class="brand-sub">PlayStation Vita</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#builder" data-i18n="nav_builder">Builder y Herramientas</a>
+        <a href="#gallery" data-i18n="nav_gallery">Capturas</a>
+        <a href="#features" data-i18n="nav_features">La Aventura</a>
+        <a href="#install" data-i18n="nav_install">Instalación</a>
+        <a href="#credits" data-i18n="nav_credits">Créditos</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="es">ES</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/HctrRB/egg-of-time-vita" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow" data-i18n="eyebrow">Recompilación Estática Nativa · PlayStation Vita</span>
+          <h1 data-i18n="hero_title">Egg of Time para PlayStation Vita</h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            Chrono Trigger (Nintendo DS) recompilado de forma nativa para PS Vita con renderizador SceGxm directo a 960×544, pipeline 16-bit ARM NEON, SMP en 3 núcleos, widescreen real y soporte táctil.
+          </p>
+          <div class="hero-pills">
+            <span class="pill" data-i18n="pill_gxm">SceGxm 960×544 Directo</span>
+            <span class="pill" data-i18n="pill_smp">ARM NEON + 3 Núcleos SMP</span>
+            <span class="pill" data-i18n="pill_lang">9 Idiomas + Steam Text</span>
+            <span class="pill" data-i18n="pill_rom">Sin ROMs ni datos protegidos</span>
+          </div>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#builder" data-i18n="cta_builder">Builder Portable (1 Clic)</a>
+            <a class="btn btn-teal" href="#tools" data-i18n="cta_tools">Validar ROM / Steam Pack</a>
+            <a class="btn btn-secondary" href="https://github.com/HctrRB/egg-of-time-vita" target="_blank" rel="noopener" data-i18n="cta_github">Ver en GitHub</a>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="vita-frame">
+            <img src="assets/screenshots/02-millennial-fair.jpg" alt="Chrono Trigger Millennial Fair running in 16:9 widescreen on PlayStation Vita">
+          </div>
+          <div class="vita-bubble-badge">
+            <img src="assets/brand/vita-bubble.png" alt="Egg of Time PS Vita LiveArea bubble icon">
+            <div class="bubble-meta">
+              <strong data-i18n="bubble_title">Egg of Time · EGGT00001</strong>
+              <span data-i18n="bubble_sub">Memoria extendida ATTRIBUTE2=12 · Compatible con partidas .sav de PC</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="builder">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="builder_heading">Builder Portable y Herramientas Online</h2>
+          <p data-i18n="builder_sub">
+            Por motivos legales (recompilación estática), no se distribuyen VPKs precompiladas. Usa el Builder Portable en 1 clic sin instalar VitaSDK ni dependencias, y prepara tu ROM y traducciones directamente en el navegador.
+          </p>
+        </div>
+
+        <div class="builder-banner">
+          <div>
+            <h3 data-i18n="portable_title">Portable VPK Builder (Sin instalar nada)</h3>
+            <p data-i18n="portable_desc">
+              Descarga el paquete portable con runtime Vita + SDL3 precompilados y toolchain mínima. Solo descomprime, arrastra tu CT.nds y obtén tu eggoftime.vpk compilada con GCC -O2 real en menos de un minuto.
+            </p>
+            <div class="steps-inline">
+              <div class="step-chip">
+                <strong data-i18n="step1_label">Paso 1</strong>
+                <span data-i18n="step1_text">Descarga y descomprime el Builder Portable (.zip) en tu PC.</span>
+              </div>
+              <div class="step-chip">
+                <strong data-i18n="step2_label">Paso 2</strong>
+                <span data-i18n="step2_text">Arrastra tu copia limpia CT.nds (YQUP / YQUE / YQUJ).</span>
+              </div>
+              <div class="step-chip">
+                <strong data-i18n="step3_label">Paso 3</strong>
+                <span data-i18n="step3_text">Copia eggoftime.vpk y CT.nds a tu PS Vita.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="download-box">
+            <span class="badge-local" style="align-self:flex-start" data-i18n="release_label">VERSIÓN ACTUAL · SINCRONIZADA CON GITHUB RELEASES</span>
+            <div id="release-status" class="release-status" data-i18n="dl_checking">Sincronizando con la última GitHub Release...</div>
+            <a id="download-builder-btn" class="btn btn-primary" href="https://github.com/HctrRB/egg-of-time-vita/releases" target="_blank" rel="noopener" data-i18n="dl_fallback_btn">
+              Ver Release en GitHub
+            </a>
+            <a id="source-guide-btn" class="btn btn-secondary btn-sm" href="https://github.com/HctrRB/egg-of-time-vita/blob/main/docs/VITA.md" target="_blank" rel="noopener" data-i18n="dl_source_btn">
+              Guía técnica (docs/VITA.md)
+            </a>
+          </div>
+        </div>
+
+        <div id="tools" class="tools-grid">
+          <article class="tool-card">
+            <div class="tool-header">
+              <div>
+                <h3 data-i18n="rom_title">Validador de ROM (.nds)</h3>
+                <p data-i18n="rom_desc">Verifica código de región, tamaño y SHA-1 antes de compilar. Tu ROM nunca sale de tu equipo.</p>
+              </div>
+              <span class="badge-local" data-i18n="local_badge">100% Local</span>
+            </div>
+
+            <label id="rom-dropzone" class="dropzone" for="rom-input">
+              <input id="rom-input" type="file" accept=".nds">
+              <strong data-i18n="rom_drop_title">Arrastra tu Chrono Trigger (.nds) aquí</strong>
+              <span data-i18n="rom_drop_hint">o haz clic para seleccionar el archivo (128 MiB)</span>
+            </label>
+
+            <div id="rom-output" class="tool-output" aria-live="polite"></div>
+          </article>
+
+          <article class="tool-card">
+            <div class="tool-header">
+              <div>
+                <h3 data-i18n="steam_title">Recortador de Traducciones Steam</h3>
+                <p data-i18n="steam_desc">Convierte el resources.bin de tu copia de Steam en un archivo compacto (~2,7 MiB) con los 9 idiomas listo para ux0:data/eggoftime/resources.bin.</p>
+              </div>
+              <span class="badge-local" data-i18n="local_badge">100% Local</span>
+            </div>
+
+            <label id="steam-dropzone" class="dropzone" for="steam-input">
+              <input id="steam-input" type="file" accept=".bin">
+              <strong data-i18n="steam_drop_title">Arrastra resources.bin de Steam aquí</strong>
+              <span data-i18n="steam_drop_hint">Extrae solo Localize/*/msg/ en tu navegador sin subir nada</span>
+            </label>
+
+            <div id="steam-output" class="tool-output" aria-live="polite"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery" class="section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="gallery_heading">Capturas en Hardware Real de PS Vita</h2>
+          <p data-i18n="gallery_sub">Ejecución nativa a 960×544 en modo widescreen 16:9, interfaz clásica en pantalla única y menús en español.</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="shot-card" data-lightbox>
+            <img src="assets/screenshots/01-title-screen.jpg" alt="Chrono Trigger title screen in Spanish on PlayStation Vita">
+            <figcaption>
+              <strong data-i18n="shot1_title">Pantalla de título y menús en español</strong>
+              <span data-i18n="shot1_desc">Diseño en pantalla única a 960×544 con acceso directo a System Settings (SELECT) y control táctil.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card" data-lightbox>
+            <img src="assets/screenshots/02-millennial-fair.jpg" alt="Millennial Fair widescreen on PlayStation Vita">
+            <figcaption>
+              <strong data-i18n="shot2_title">Feria del Milenio en 16:9 nativo</strong>
+              <span data-i18n="shot2_desc">Widescreen sin estiramiento, paleta corregida y rasterización 16-bit ARM NEON.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card" data-lightbox>
+            <img src="assets/screenshots/03-guardia-battle.jpg" alt="Guardia Forest Classic battle UI on PlayStation Vita">
+            <figcaption>
+              <strong data-i18n="shot3_title">Combate clásico en el Bosque de Guardia</strong>
+              <span data-i18n="shot3_desc">Modo combate en una pantalla (o modo táctil DS seleccionable) con fuente europea ampliada.</span>
+            </figcaption>
+          </figure>
+        </div>
+
+        <div class="livearea-strip">
+          <h3 data-i18n="livearea_heading">Assets LiveArea incluidos (PNG8 estándar Vita)</h3>
+          <div class="livearea-grid">
+            <figure class="livearea-item bubble" data-lightbox>
+              <img src="assets/brand/vita-bubble.png" alt="LiveArea icon0.png">
+              <figcaption>icon0.png (128×128)</figcaption>
+            </figure>
+            <figure class="livearea-item" data-lightbox>
+              <img src="assets/brand/livearea-bg.png" alt="LiveArea bg0.png">
+              <figcaption>bg0.png (840×500)</figcaption>
+            </figure>
+            <figure class="livearea-item" data-lightbox>
+              <img src="assets/brand/livearea-loading.png" alt="LiveArea pic0.png">
+              <figcaption>pic0.png (960×544)</figcaption>
+            </figure>
+            <figure class="livearea-item" data-lightbox>
+              <img src="assets/brand/livearea-startup.png" alt="LiveArea startup.png">
+              <figcaption>startup.png (280×158)</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="install_heading">Instalación y Controles en PS Vita</h2>
+          <p data-i18n="install_sub">Copia tu VPK compilada, tu ROM limpia y (opcionalmente) el archivo de idiomas recortado en ux0:data/eggoftime/.</p>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <h3 data-i18n="files_panel_title">Rutas en ux0:data/eggoftime/</h3>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="files_col_what">Archivo</th>
+                  <th data-i18n="files_col_path">Ruta en PS Vita</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="f_rom">ROM dump (obligatoria)</td>
+                  <td><code>ux0:data/eggoftime/CT.nds</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_sav">Partidas guardadas (64 KiB, compatible PC)</td>
+                  <td><code>ux0:data/eggoftime/CT.sav</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_state">Save state (si se asigna botón)</td>
+                  <td><code>ux0:data/eggoftime/CT.state</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_cfg">Configuración y controles</td>
+                  <td><code>eggoftime.ini</code> / <code>controls.ini</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_steam">Traducciones Steam (opcional, ~2,7 MiB)</td>
+                  <td><code>ux0:data/eggoftime/resources.bin</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_cjk">Fuente CJK (solo ja / ko / zh)</td>
+                  <td><code>ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc</code></td>
+                </tr>
+                <tr>
+                  <td data-i18n="f_logs">Logs y telemetría de rendimiento</td>
+                  <td><code>eggoftime.log</code> / <code>eggoftime_perf.log</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="panel">
+            <h3 data-i18n="ctl_panel_title">Controles en PS Vita (remapeables)</h3>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="ctl_col_ds">Nintendo DS / Acción</th>
+                  <th data-i18n="ctl_col_vita">PlayStation Vita</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="c_dpad">Cruceta</td>
+                  <td data-i18n="c_dpad_v">Cruceta o Stick Izquierdo</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_ab">A / B</td>
+                  <td data-i18n="c_ab_v">Círculo / Cruz (posición DS)</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_xy">X / Y</td>
+                  <td data-i18n="c_xy_v">Triángulo / Cuadrado</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_lr">L / R</td>
+                  <td data-i18n="c_lr_v">Gatillos L / R</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_ss">START / SELECT</td>
+                  <td data-i18n="c_ss_v">START / SELECT (System Settings en título o pausa)</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_touch">Pantalla táctil</td>
+                  <td data-i18n="c_touch_v">Panel táctil frontal (menús, ajustes y combate DS)</td>
+                </tr>
+                <tr>
+                  <td data-i18n="c_exit">Salir del juego</td>
+                  <td data-i18n="c_exit_v">Mantener SELECT 3 segundos</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="callout" data-i18n="known_issue">
+          Incidencia conocida (PS Vita): la opción Extras (ov009) del menú principal está deshabilitada temporalmente en PS Vita con aviso en pantalla mientras se corrigen los cuelgues en hardware real de sus subescenas. La versión de PC no se ve afectada.
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="arch_heading">Ingeniería del Port para PlayStation Vita</h2>
+          <p data-i18n="arch_sub">Optimizado de extremo a extremo para el ARMv7 Cortex-A9 y la GPU PowerVR SGX543MP4+ de PS Vita.</p>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-card">
+            <h3 data-i18n="arch1_title">Presenter SceGxm Directo</h3>
+            <p data-i18n="arch1_desc">Sustituye SDL_Renderer con ~9,25 MiB de CDRAM estática, 0 B de depth/stencil, subidas write-combined, HSR opaco y filtros Pixel, Sharp (2 pasadas) y Bilinear.</p>
+          </div>
+          <div class="arch-card">
+            <h3 data-i18n="arch2_title">Pipeline 16-bit ARM NEON</h3>
+            <p data-i18n="arch2_desc">Formato interno unificado U1U5U5U5_ABGR, mix_strip vectorizado con NEON (8 px/iter) y eliminación de copias ABGR8888 intermedias.</p>
+          </div>
+          <div class="arch-card">
+            <h3 data-i18n="arch3_title">SMP en 3 Núcleos + SPU Dedicado</h3>
+            <p data-i18n="arch3_desc">Core 0 ejecuta arm9 con sleep en rt_halt(); Core 1 y Core 2 rasterizan bandas PPU de 16 filas en paralelo; hilo SPU dedicado en Core 2.</p>
+          </div>
+          <div class="arch-card">
+            <h3 data-i18n="arch4_title">Caché Paginada NitroROM (16 MiB)</h3>
+            <p data-i18n="arch4_desc">Streaming de ROM de 128 MiB en 256 páginas de 64 KiB en USER_RW con mutex ligero y coalescencia de guardado SPI (350 ms) sin tirones.</p>
+          </div>
+          <div class="arch-card">
+            <h3 data-i18n="arch5_title">Recompilador + 10 Rutinas HLE</h3>
+            <p data-i18n="arch5_desc">Eliminación de flags muertos (DFE), fast-path ITCM inline y 10 funciones MI_* / LZ77 de NitroSDK aceleradas de forma nativa.</p>
+          </div>
+          <div class="arch-card">
+            <h3 data-i18n="arch6_title">Táctil Nativo y Multidioma</h3>
+            <p data-i18n="arch6_desc">Pantalla táctil frontal para menús compuestos, System Settings táctil y combates DS sin pad virtual; 9 idiomas de interfaz y texto Steam opcional.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="credits">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="credits_heading">Aviso Legal, Créditos y Referencias</h2>
+          <p data-i18n="credits_sub">
+            Este repositorio es un proyecto fan no oficial sin afiliación con Square Enix, Nintendo ni Sony Interactive Entertainment. No distribuye ROMs, binarios del juego ni recursos con copyright.
+          </p>
+        </div>
+
+        <ul class="credits-list">
+          <li><strong><a href="https://github.com/power-pudu/egg-of-time" target="_blank" rel="noopener">Egg of Time (upstream)</a></strong> by Power Pudu (MIT License) — original static recompiler, Nintendo DS runtime, widescreen/single-screen design, and documentation.</li>
+          <li><strong><a href="https://github.com/vitasdk" target="_blank" rel="noopener">VitaSDK</a></strong> — PlayStation Vita cross-compilation toolchain, CMake integration, and SCE system stub libraries.</li>
+          <li><strong><a href="https://libsdl.org" target="_blank" rel="noopener">SDL3</a></strong> (zlib License) — Audio/Joystick/Events backend and precompiled <code>SceGxm</code> <code>.gxp</code> shaders derived from <code>SDL_render_vita_gxm_shaders.h</code> (Copyright © 1997-2026 Sam Lantinga).</li>
+          <li><strong><a href="https://github.com/AetiasHax/ds-decomp" target="_blank" rel="noopener">ds-decomp (dsd)</a></strong> &amp; <strong><a href="https://www.capstone-engine.org" target="_blank" rel="noopener">Capstone</a></strong> — Nintendo DS binary analysis and disassembly foundation.</li>
+          <li><strong><a href="https://github.com/HctrRB/egg-of-time-vita/blob/main/docs/VITA.md" target="_blank" rel="noopener">docs/VITA.md</a></strong> &amp; <strong><a href="https://github.com/HctrRB/egg-of-time-vita/blob/main/LICENSE.md" target="_blank" rel="noopener">LICENSE.md</a></strong> — full technical documentation, build steps, and third-party licenses.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span data-i18n="footer_note">Código fuente bajo Licencia MIT · Basado en power-pudu/egg-of-time</span>
+      <a href="https://github.com/HctrRB/egg-of-time-vita" target="_blank" rel="noopener">github.com/HctrRB/egg-of-time-vita</a>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
+    <div class="lightbox-inner">
+      <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close">×</button>
+      <img id="lightbox-img" src="" alt="">
+      <div id="lightbox-caption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <script src="js/i18n.js"></script>
+  <script src="js/rom-check.js"></script>
+  <script src="js/steam-trim.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

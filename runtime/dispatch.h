@@ -41,11 +41,7 @@ typedef struct RtGame {
 } RtGame;
 
 #define RT_GAME_SYMBOL "egg_game"
-#ifdef _WIN32
-#define RT_GAME_EXPORT __declspec(dllexport)
-#else
 #define RT_GAME_EXPORT __attribute__((visibility("default")))
-#endif
 
 /* The loaded game library (rt_game_load). */
 extern const RtGame *rt_game;

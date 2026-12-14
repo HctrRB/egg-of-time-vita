@@ -1,7 +1,7 @@
 # License
 
-The source code of Egg of Time (the runtime in `runtime/`, including the PlayStation Vita port additions, the
-recompiler and tools in `tools/`, the scripts in `scripts/` and the build files) is released under the MIT License:
+The source code of Egg of Time (the PlayStation Vita runtime in `runtime/`, the recompiler and tools in `tools/`,
+the web hub in `web/`, and the build files) is released under the MIT License:
 
 ```
 MIT License
@@ -39,21 +39,19 @@ SOFTWARE.
 - **`config/`** describes the game (addresses, function bounds, symbol names) for the recompiler; it contains no
   game code or data.
 - **Third-party components** keep their own licenses:
-  - The files in `runtime/third_party/` (`minicoro` and `librashader`'s header, both MIT; `stb_truetype`, public
-    domain or MIT).
+  - The files in `runtime/third_party/` (`minicoro`, MIT; `stb_truetype`, public domain or MIT).
   - Precompiled PlayStation Vita `SceGxm` `.gxp` shader bytecode embedded in `runtime/vita_gxm.c`, derived from SDL3
     (`src/render/vitagxm/SDL_render_vita_gxm_shaders.h`): Copyright (C) 1997-2026 Sam Lantinga `<slouken@libsdl.org>`,
     under the zlib License (provided 'as-is' without express or implied warranty; origin not misrepresented).
+  - [SDL3](https://libsdl.org) (v3.4.18, zlib License), linked statically for PlayStation Vita audio and events.
   - [VitaSDK](https://github.com/vitasdk) toolchain and system headers/stubs used to build the PlayStation Vita
     target, under their respective open-source licenses.
-  - In desktop releases, the libraries and tools listed in `kit/licenses` (SDL3, FFmpeg, librashader, dsd, xdelta3,
-    llvm-mingw, Python).
   - The Japanese glyphs in `runtime/ui_font_ja.inc` come from PixelMplus10, an M+ font: "These fonts are free
     software. Unlimited permission is granted to use, copy, and distribute them, with or without modification, either
     commercially or noncommercially." (Copyright (C) 2002-2013 M+ FONTS PROJECT; provided "as is", without warranty.)
   - The Korean and Chinese glyphs in `runtime/ui_font_cjk.inc` come from Fusion Pixel Font 10px (Copyright (c) 2022
     TakWolf, with glyphs of Ark Pixel Font, BoutiqueBitmap9x9 and Galmuri), under the SIL Open Font License 1.1:
-    `res/licenses/fusion-pixel-font.txt`, in releases `kit/licenses/fusion-pixel-font.txt`.
+    `res/licenses/fusion-pixel-font.txt`.
 
 Egg of Time is an unofficial fan project, not affiliated with or endorsed by Square Enix, Nintendo, or Sony
 Interactive Entertainment. Chrono Trigger is a trademark of Square Enix.

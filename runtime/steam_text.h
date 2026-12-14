@@ -1,16 +1,10 @@
-/* The game's text from the player's Steam copy, in the language chosen (steam_text.c). */
+/* Steam multilingual text translations on PlayStation Vita (steam_text.c). */
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* EGG_STEAMTEXT_CHECK=1: checks the text codec against the ROM (and the Steam copy, when found), prints the counts
- * and exits. Called once the ROM is loaded, before the game starts. */
-void st_check(void);
-
-/* Before the game starts, once the ROM and the graphics mods are in: notes the game's text files and serves the
- * language the settings ask for (the rebuilt files replace the ROM's in its file table). A change of the settings
- * applies at once while a Steam copy is connected (st_frame), else when the game boots again (st_power_on). */
+/* Before the game starts: indexes the ROM's text files and serves the Steam language chosen in settings. */
 void st_init(void);
 /* Each frame (VBlank, game thread): a Steam language chosen in System Settings is served at once, and the game's
  * copies of the text files in RAM rewritten (the files are served with room for any language while a Steam copy is

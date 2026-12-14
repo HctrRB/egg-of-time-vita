@@ -96,7 +96,6 @@ typedef struct SndAlarm { uint32_t tick, period, id; int active; uint64_t next; 
 #define SND_ALARMS 8
 
 static ExChannel ex[SPU_CHANNELS];
-static SpuMod ex_mod[SPU_CHANNELS]; /* a sample mod for the channel's note (sound_mod.c), not in save states */
 static Track tracks[TRACKS];
 static Player players[PLAYERS];
 static SndAlarm alarms[SND_ALARMS];
@@ -258,14 +257,6 @@ static int ex_set_wave(ExChannel *e, uint32_t bank, const Inst *inst) {
     e->loop_len = rt_r32(wave + 8) * 4u;
     e->data = wave + 12;
     if (e->format == SPU_PSG) return 0;
-    if (arc && e->base_timer) { /* a sample mod for the wave: from rate and loop in samples */
-        uint32_t bytes = e->loop_start + e->loop_len, per = e->format == SPU_PCM16 ? 2 : 1;
-        uint32_t samples = e->format == SPU_ADPCM ? (bytes > 4 ? (bytes - 4) * 2 : 0) : bytes / per;
-        uint32_t loop = e->format == SPU_ADPCM ? (e->loop_start > 4 ? (e->loop_start - 4) * 2 : 0) : e->loop_start / per;
-        SpuMod *m = &ex_mod[e - ex];
-        m->id = sound_mod_sample(arc, inst->wave[0], SPU_CLOCK / e->base_timer, samples, loop, e->repeat == SPU_LOOP_REPEAT,
-                                 &m->rate);
-    }
     return 1;
 }
 
@@ -345,7 +336,6 @@ static void note_on(int ti, Player *p, int key, int velocity, int32_t length) {
         if (c < 0) return;
         e = &ex[c];
         memset(e, 0, sizeof *e);
-        ex_mod[c].id = 0;
         if (!ex_set_wave(e, p->bank, &inst)) {
             e->track = e->next = -1;
             return;
@@ -598,7 +588,6 @@ static int track_tick(int ti, Player *p, int pno, int allow_note) {
 static void track_update_channels(int ti, const Player *p) {
     Track *t = &tracks[ti];
     int vol = dsq[t->volume & 0x7F] + dsq[t->volume2 & 0x7F] + dsq[p->volume & 0x7F] + t->ext_fader + p->ext_fader;
-    if (music_replaced((int)(p - players))) vol = VOL_MIN; /* a music mod plays instead (music.c) */
     int pitch = ((t->bend * t->bend_range) << 6 >> 7) + t->ext_pitch;
     int pan = t->pan;
     if (t->pan_range != 127) pan = (pan * t->pan_range + 64) >> 7;
@@ -626,7 +615,6 @@ static void player_stop(int pno) {
         if (p->tracks[i] >= 0) close_track(p, i);
     }
     p->active = p->started = p->paused = 0;
-    music_stop(pno);
 }
 
 static void player_prepare(int pno, uint32_t base, uint32_t offset, uint32_t bank) {
@@ -655,7 +643,6 @@ static void player_prepare(int pno, uint32_t base, uint32_t offset, uint32_t ban
         }
     }
     p->active = 1;
-    music_prepare(pno, base, bank);
 }
 
 /* One tick of every track; 0 when all have ended. */
@@ -678,7 +665,6 @@ static void player_main(int pno) {
         while (p->tempo_counter >= 240) {
             p->tempo_counter -= 240;
             if (!player_tick(pno, 1)) {
-                music_end(pno);
                 player_stop(pno);
                 return;
             }
@@ -756,7 +742,6 @@ static void ex_main(uint16_t mask) {
             s->loop_start = e->loop_start;
             s->loop_len = e->loop_len;
             s->duty = e->duty;
-            spu_mod[c] = ex_mod[c];
             spu_start(c);
             e->start = 0;
         } else if (!s->active) {
@@ -818,30 +803,16 @@ static void update_shared_work(void) {
     rt_w16(shared_work + 10, 0);
 }
 
-/* The players whose sequence is a BGM (bgm 1), the others (0) or all (-1). */
 static void players_main(int bgm) {
+    if (bgm == 1) return;
     for (int i = 0; i < PLAYERS; i++) {
-        if (bgm >= 0 && music_is_bgm(i) != bgm) continue;
         player_main(i);
-        const Player *p = &players[i];
-        music_player(i, p->active && p->started && !p->paused, dsq[p->volume & 0x7F] + p->ext_fader);
     }
 }
 
 /* The channels held by the tracks of players whose sequence is a BGM. */
 static uint16_t bgm_channels(void) {
-    uint8_t bgm_track[TRACKS] = {0};
-    for (int i = 0; i < PLAYERS; i++) {
-        if (!players[i].active || !music_is_bgm(i)) continue;
-        for (int t = 0; t < 16; t++) {
-            if (players[i].tracks[t] >= 0) bgm_track[players[i].tracks[t]] = 1;
-        }
-    }
-    uint16_t mask = 0;
-    for (int c = 0; c < SPU_CHANNELS; c++) {
-        if (ex[c].active && ex[c].track >= 0 && bgm_track[ex[c].track]) mask |= (uint16_t)(1u << c);
-    }
-    return mask;
+    return 0;
 }
 
 /* One driver frame of emulated time, and its output. Fast forward (sched.c) shortens it in host time: the mixer
@@ -897,7 +868,6 @@ static void setup_channel_pcm(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3
     static const float shift_div[4] = {1, 2, 4, 16};
     SpuChannel *s = &spu_ch[a0 & 15];
     s->active = 0;
-    spu_mod[a0 & 15].id = 0;
     s->timer = a0 >> 16;
     s->addr = a1;
     s->volume = (a2 >> 24 & 0x7F) / 127.0f / shift_div[a2 >> 22 & 3];
@@ -1083,11 +1053,9 @@ void snd_update(uint64_t now) {
 void snd_reset(void) {
     if (!dsq[0]) init_tables();
     memset(ex, 0, sizeof ex);
-    memset(ex_mod, 0, sizeof ex_mod);
     for (int c = 0; c < SPU_CHANNELS; c++) ex[c].track = ex[c].next = -1;
     memset(tracks, 0, sizeof tracks);
     memset(players, 0, sizeof players);
-    music_reset();
     memset(alarms, 0, sizeof alarms);
     shared_work = locked = 0;
     rand_state = 0x12345678u;
@@ -1104,11 +1072,4 @@ void snd_state(RtStateIO *s) {
     RT_STATE(s, locked);
     RT_STATE(s, rand_state);
     RT_STATE(s, frame_next);
-    if (rt_state_loading(s)) { /* music mods: the loaded players' replacements, from the start */
-        memset(ex_mod, 0, sizeof ex_mod);
-        music_reset();
-        for (int i = 0; i < PLAYERS; i++) {
-            if (players[i].active && players[i].tracks[0] >= 0) music_prepare(i, tracks[players[i].tracks[0]].base, players[i].bank);
-        }
-    }
 }

@@ -14,12 +14,9 @@
 #include "battle_list.h"
 #include "cheats.h"
 #include "code_hint.h"
-#include "cheevos.h"
 #include "dispatch.h"
-#include "local_achievements.h"
 #include "rt.h"
 #include "single_screen.h"
-#include "steam_presence.h"
 #include "steam_text.h"
 #include "strips.h"
 #include "video.h"
@@ -148,10 +145,7 @@ static void video_line_start(uint32_t line) {
         rt_frame_count++;
         video_end_frame();
         card_tick();
-        cheevos_frame();
-        sp_frame();
         st_frame();
-        la_frame();
         cheats_frame();
         battle_list_vblank();
         auto_battle_vblank();

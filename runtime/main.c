@@ -1,4 +1,5 @@
-/* Host entry point: SDL3 window, input and presentation; the game runs on its own thread. */
+/* PlayStation Vita host entry point: SceGxm presentation, native touch/controller input,
+ * and ARM9 game thread management. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,22 +7,36 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
-#ifdef EGG_VITA
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/touch.h>
+
+#include "auto_battle.h"
+#include "battle_list.h"
+#include "battle_ui.h"
+#include "controls.h"
+#include "display.h"
+#include "game_build.h"
+#include "game_list.h"
+#include "movie.h"
+#include "resume.h"
 #include "rt.h"
+#include "single_screen.h"
 #include "sound.h"
+#include "steam_text.h"
+#include "system_menu.h"
+#include "touch_menu.h"
+#include "ui_text.h"
 #include "video.h"
 #include "vita_gxm.h"
 #include "vita_prof.h"
+
 unsigned int sceUserMainThreadStackSize = 2 * 1024 * 1024;
 unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;
+
+static SDL_AtomicInt game_finished;
+static SDL_AtomicInt vita_resumed;
 
 static _Noreturn void vita_exit_clean(int code) {
     rt_stop_game(1000);
@@ -35,38 +50,6 @@ static _Noreturn void vita_exit_clean(int code) {
     sceKernelExitProcess(code);
     for (;;) {}
 }
-#endif
-
-#include "auto_battle.h"
-#include "battle_list.h"
-#include "game_list.h"
-#include "battle_ui.h"
-#include "cheevos.h"
-#include "controls.h"
-#include "android_files.h"
-#include "display.h"
-#include "game_build.h"
-#include "movie.h"
-#include "local_achievements.h"
-#include "button_art.h"
-#include "gfx_mod.h"
-#include "resume.h"
-#include "rt.h"
-#include "single_screen.h"
-#include "sound.h"
-#include "steam_music.h"
-#include "steam_presence.h"
-#include "steam_text.h"
-#include "system_menu.h"
-#include "touch_menu.h"
-#include "ui_text.h"
-#include "video.h"
-#include "vita_prof.h"
-#include "vpad.h"
-#include "second_display.h"
-
-static SDL_AtomicInt game_finished;
-static SDL_AtomicInt vita_resumed;
 
 void rt_log(const char *fmt, ...) {
     va_list ap;
@@ -77,32 +60,6 @@ void rt_log(const char *fmt, ...) {
 
 static char install_dir[1024], data_dir[1024];
 
-/* The AppImage's (or macOS app's, or Android's) data folder starts with the mod folders and their readme files, so
- * the player finds where mods go. Android's come from the APK's assets (modreadme/, a relative path: SDL reads
- * assets). */
-#ifndef EGG_VITA
-static void make_mod_folders(void) {
-    static const char *const mods[] = {"cutscenes", "music", "translation", "shaders", "graphics", "sounds"};
-    for (size_t i = 0; i < SDL_arraysize(mods); i++) {
-        char from[1024], to[1024];
-        snprintf(to, sizeof to, "%smods/%s", data_dir, mods[i]);
-        SDL_CreateDirectory(to);
-        snprintf(to, sizeof to, "%smods/%s/readme.txt", data_dir, mods[i]);
-#ifdef __ANDROID__
-        snprintf(from, sizeof from, "modreadme/%s/readme.txt", mods[i]);
-#else
-        snprintf(from, sizeof from, "%smods/%s/readme.txt", install_dir, mods[i]);
-#endif
-        SDL_PathInfo info;
-        size_t size = 0;
-        void *text = SDL_GetPathInfo(to, &info) ? NULL : SDL_LoadFile(from, &size);
-        if (text) SDL_SaveFile(to, text, size);
-        SDL_free(text);
-    }
-}
-#endif
-
-#ifdef EGG_VITA
 static void find_dirs(void) {
     snprintf(install_dir, sizeof install_dir, "app0:/");
     snprintf(data_dir, sizeof data_dir, "ux0:data/eggoftime/");
@@ -125,54 +82,6 @@ static void find_dirs(void) {
     }
     SDL_free(text);
 }
-#elif defined(__ANDROID__)
-/* Android: the data folder is the shared EggOfTime folder when the app may use it, else the app's external files
- * folder (Android/data/<package>/files) (android_files.c). Its egg_env.txt, if any, sets environment variables
- * (NAME=value lines): the EGG_* test switches, which an app has no other way to receive. */
-static void find_dirs(void) {
-    android_files_find(data_dir, sizeof data_dir);
-    snprintf(install_dir, sizeof install_dir, "%s", data_dir);
-    make_mod_folders();
-    char path[1100];
-    snprintf(path, sizeof path, "%segg_env.txt", data_dir);
-    char *text = SDL_LoadFile(path, NULL);
-    for (char *line = text, *next; line && *line; line = next) {
-        next = line + strcspn(line, "\r\n");
-        if (*next) *next++ = 0;
-        while (*next == '\r' || *next == '\n') next++;
-        char *eq = strchr(line, '=');
-        if (eq && line[0] != '#') { /* getenv and SDL_getenv both see it */
-            *eq = 0;
-            SDL_setenv_unsafe(line, eq + 1, 1);
-            SDL_SetEnvironmentVariable(SDL_GetEnvironment(), line, eq + 1, true);
-        }
-    }
-    SDL_free(text);
-}
-#else
-static void find_dirs(void) {
-    const char *base = SDL_GetBasePath();
-    snprintf(install_dir, sizeof install_dir, "%s", base ? base : "");
-    snprintf(data_dir, sizeof data_dir, "%s", install_dir);
-#ifdef __APPLE__
-    /* A macOS app bundle (its Resources folder is the install folder) must stay unchanged: its signature covers it. */
-    if (!strstr(install_dir, ".app/Contents/")) return;
-#else
-    /* An AppImage runs mounted at $APPDIR (read-only); APPDIR alone could be inherited from another AppImage. */
-    const char *appdir = getenv("APPDIR");
-    size_t n = appdir ? strlen(appdir) : 0;
-    if (!n || strncmp(install_dir, appdir, n) != 0 || (install_dir[n] != '/' && install_dir[n] != 0)) return;
-#endif
-    char *pref = SDL_GetPrefPath("", "EggOfTime");
-    if (!pref) {
-        rt_log("no data folder: %s", SDL_GetError());
-        return;
-    }
-    snprintf(data_dir, sizeof data_dir, "%s", pref);
-    SDL_free(pref);
-    make_mod_folders();
-}
-#endif
 
 const char *rt_install_dir(void) {
     if (!install_dir[0]) find_dirs();
@@ -184,8 +93,6 @@ const char *rt_data_dir(void) {
     return data_dir;
 }
 
-/* The log also goes to eggoftime.log in the data folder, new each start: a program started from a desktop or
- * file manager has no terminal to show stderr. */
 static FILE *log_file;
 static SDL_LogOutputFunction default_log_output;
 static void *default_log_userdata;
@@ -197,16 +104,10 @@ static void SDLCALL log_output(void *userdata, int category, SDL_LogPriority pri
         [SDL_LOG_PRIORITY_TRACE] = "TRACE: ", [SDL_LOG_PRIORITY_VERBOSE] = "VERBOSE: ", [SDL_LOG_PRIORITY_DEBUG] = "DEBUG: ",
         [SDL_LOG_PRIORITY_WARN] = "WARN: ", [SDL_LOG_PRIORITY_ERROR] = "ERROR: ", [SDL_LOG_PRIORITY_CRITICAL] = "CRITICAL: ",
     };
-#ifdef EGG_VITA
     char line[512];
-    snprintf(line, sizeof line, "%s%s\n", priority > 0 && priority < SDL_LOG_PRIORITY_COUNT && prefix[priority] ? prefix[priority] : "", message);
+    snprintf(line, sizeof line, "%s%s\n",
+             priority > 0 && priority < SDL_LOG_PRIORITY_COUNT && prefix[priority] ? prefix[priority] : "", message);
     vita_prof_log_async(line, priority >= SDL_LOG_PRIORITY_ERROR);
-#else
-    char line[4096];
-    snprintf(line, sizeof line, "%s%s\n", priority > 0 && priority < SDL_LOG_PRIORITY_COUNT && prefix[priority] ? prefix[priority] : "", message);
-    fputs(line, log_file); /* one call per line: stdio locks the stream, so threads' lines do not interleave */
-    fflush(log_file);
-#endif
 }
 
 static void open_log(void) {
@@ -214,32 +115,14 @@ static void open_log(void) {
     snprintf(path, sizeof path, "%seggoftime.log", rt_data_dir());
     log_file = fopen(path, "w");
     if (log_file) {
-#ifdef EGG_VITA
         vita_prof_set_app_log(log_file);
-#endif
         if (!default_log_output) SDL_GetLogOutputFunction(&default_log_output, &default_log_userdata);
         SDL_SetLogOutputFunction(log_output, NULL);
     } else {
         rt_log("cannot write %s", path);
     }
-#ifdef __ANDROID__
     rt_log("data folder: %s", rt_data_dir());
-    android_files_log();
-#else
-    if (strcmp(rt_data_dir(), rt_install_dir()) != 0) rt_log("data folder: %s", rt_data_dir());
-#endif
 }
-
-#ifdef __ANDROID__
-void rt_set_data_dir(const char *dir) {
-    snprintf(data_dir, sizeof data_dir, "%s", dir);
-    snprintf(install_dir, sizeof install_dir, "%s", data_dir);
-    make_mod_folders();
-    if (default_log_output) SDL_SetLogOutputFunction(default_log_output, default_log_userdata);
-    if (log_file) fclose(log_file), log_file = NULL;
-    open_log();
-}
-#endif
 
 _Noreturn void rt_fatal(CPU *cpu, const char *fmt, ...) {
     char msg[512];
@@ -255,12 +138,11 @@ _Noreturn void rt_fatal(CPU *cpu, const char *fmt, ...) {
         }
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "  call depth %u, innermost return 0x%08x", cpu->ret_depth,
                      cpu->ret_depth ? cpu->ret_stack[cpu->ret_depth - 1] : 0);
-        for (uint32_t i = 0; i < cpu->ret_depth; i++) { /* the outermost and innermost returns */
+        for (uint32_t i = 0; i < cpu->ret_depth; i++) {
             if (i == 12 && cpu->ret_depth > 24) i = cpu->ret_depth - 12;
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "  return %4u: 0x%08x", i, cpu->ret_stack[i]);
         }
     }
-    /* EGG_DUMP_RAM=<file>: also dump main RAM (<file>) and ITCM (<file>.itcm) at a fatal error. */
     const char *dump = getenv("EGG_DUMP_RAM");
     if (dump) {
         char path[1024];
@@ -271,231 +153,22 @@ _Noreturn void rt_fatal(CPU *cpu, const char *fmt, ...) {
         if (f) { fwrite(rt_itcm, 1, RT_ITCM_SIZE, f); fclose(f); }
     }
     fflush(stderr);
-#ifdef EGG_VITA
     vita_prof_flush();
     sceKernelExitProcess(1);
     for (;;) {}
-#else
-    exit(1);
-#endif
-}
-
-/* RetroAchievements logged in or logging in: Egg of Time's own achievements wait meanwhile. */
-static int ra_active(void) { return cheevos_state() != CHEEVOS_LOGGED_OUT; }
-
-/* On a CPU of several core types, keeps the calling thread on the fastest (Windows). Windows ran the game thread on
- * the efficiency cores for minutes at a time, at random and until Egg of Time quit (a state load kept it there): it
- * sleeps between its lines and frames and passes for light work. On a Core Ultra 7 258V on battery, drawing the
- * lines left the game too little time on its low-power cores, the game at 40-50 frames a second, 60 on the
- * performance cores. Opting out of power throttling and preferring those cores (CPU sets) left it there all the
- * same: only an affinity does. */
-static void keep_on_fast_cores(void) {
-#ifdef _WIN32
-    typedef BOOL(WINAPI * GetSets)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
-    HMODULE k = GetModuleHandleW(L"kernel32.dll");
-    GetSets get_sets = k ? (GetSets)(void (*)(void))GetProcAddress(k, "GetSystemCpuSetInformation") : NULL; /* Windows 10 */
-    ULONG len = 0;
-    if (!get_sets) return;
-    get_sets(NULL, 0, &len, GetCurrentProcess(), 0);
-    uint8_t *buf = len ? malloc(len) : NULL;
-    if (!buf || !get_sets((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0)) {
-        free(buf);
-        return;
-    }
-    int lo = 255, hi = 0;
-    DWORD_PTR mask = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        for (ULONG at = 0; at < len;) {
-            const SYSTEM_CPU_SET_INFORMATION *c = (const SYSTEM_CPU_SET_INFORMATION *)(buf + at);
-            at += c->Size;
-            if (c->Type != CpuSetInformation) continue;
-            int cls = c->CpuSet.EfficiencyClass;
-            if (!pass) lo = SDL_min(lo, cls), hi = SDL_max(hi, cls);
-            else if (cls == hi && c->CpuSet.Group == 0 && c->CpuSet.LogicalProcessorIndex < sizeof mask * 8)
-                mask |= (DWORD_PTR)1 << c->CpuSet.LogicalProcessorIndex;
-        }
-    }
-    free(buf);
-    if (lo < hi && mask && SetThreadAffinityMask(GetCurrentThread(), mask))
-        rt_log("cores: the game thread on the fastest ones (%llx)", (unsigned long long)mask);
-#endif
 }
 
 static int SDLCALL game_thread(void *arg) {
     (void)arg;
-#ifdef EGG_VITA
     int rc = sceKernelChangeThreadCpuAffinityMask(SCE_KERNEL_THREAD_ID_SELF, 0x10000);
     if (rc < 0) rt_log("vita: arm9 affinity failed (0x%08x)", (unsigned)rc);
     rc = sceKernelChangeThreadPriority(SCE_KERNEL_THREAD_ID_SELF, 72);
     if (rc < 0) rt_log("vita: arm9 priority failed (0x%08x)", (unsigned)rc);
-#endif
-    keep_on_fast_cores();
     rt_threads_run(rt_boot);
     SDL_SetAtomicInt(&game_finished, 1);
     return 0;
 }
 
-/* ---- input ---- */
-
-/* EGG_AUTOKEYS="<ms>:<KEY>:<ms>,...": press keys at fixed times after start (automated tests).
- * KEY TOUCH taps the bottom screen at EGG_TOUCH_POS="x,y" (default: the centre), or with the main screen shown
- * alone in single screen mode that point of the main screen (as a finger would); SAVESTATE / LOADSTATE
- * act like F5 / F7, REBOOT like confirming a restart (System Settings, Language), LAYOUT / SWAP / FILTER like
- * F2 / F3 / F4, MENU like F1, ESC like holding Exit game, FF like holding Left Shift (fast forward). */
-#define AUTO_TOUCH (1u << 31)
-#define AUTO_SAVE (1u << 30)
-#define AUTO_LOAD (1u << 29)
-#define AUTO_LAYOUT (1u << 28)
-#define AUTO_SWAP (1u << 27)
-#define AUTO_FILTER (1u << 26)
-#define AUTO_ESC (1u << 25)
-#define AUTO_REBOOT (1u << 24)
-#define AUTO_FF (1u << 23)
-#define AUTO_MENU (1u << 22)
-#define AUTO_HOST (AUTO_TOUCH | AUTO_SAVE | AUTO_LOAD | AUTO_LAYOUT | AUTO_SWAP | AUTO_FILTER | AUTO_ESC | AUTO_REBOOT | AUTO_FF | AUTO_MENU)
-typedef struct AutoKey { Uint64 at, until; uint32_t key; } AutoKey;
-static AutoKey autokeys[64];
-static int autokey_count;
-
-static void parse_autokeys(const char *spec) {
-    static const struct { const char *name; uint32_t key; } names[] = {
-        {"A", KEY_A}, {"B", KEY_B}, {"X", KEY_X}, {"Y", KEY_Y}, {"L", KEY_L}, {"R", KEY_R}, {"START", KEY_START},
-        {"SELECT", KEY_SELECT}, {"UP", KEY_UP}, {"DOWN", KEY_DOWN}, {"LEFT", KEY_LEFT}, {"RIGHT", KEY_RIGHT},
-        {"TOUCH", AUTO_TOUCH}, {"SAVESTATE", AUTO_SAVE}, {"LOADSTATE", AUTO_LOAD}, {"REBOOT", AUTO_REBOOT},
-        {"LAYOUT", AUTO_LAYOUT}, {"SWAP", AUTO_SWAP}, {"FILTER", AUTO_FILTER}, {"ESC", AUTO_ESC}, {"FF", AUTO_FF}, {"MENU", AUTO_MENU},
-    };
-    while (spec && *spec && autokey_count < (int)SDL_arraysize(autokeys)) {
-        char name[16];
-        unsigned long at, dur;
-        int used = 0;
-        if (sscanf(spec, "%lu:%15[A-Z]:%lu%n", &at, name, &dur, &used) != 3) break;
-        for (size_t i = 0; i < SDL_arraysize(names); i++) {
-            if (!strcmp(names[i].name, name)) autokeys[autokey_count++] = (AutoKey){at, at + dur, names[i].key};
-        }
-        spec += used;
-        if (*spec == ',') spec++;
-    }
-}
-
-static uint32_t auto_keys(Uint64 now) {
-    uint32_t keys = 0;
-    for (int i = 0; i < autokey_count; i++) {
-        if (now >= autokeys[i].at && now < autokeys[i].until) keys |= autokeys[i].key;
-    }
-    return keys;
-}
-
-/* A TOUCH entry of EGG_AUTOKEYS under way: 1, and where (EGG_TOUCH_POS="x,y[;x,y...]": the n-th TOUCH entry uses
- * the n-th position; default the screen's centre; "x,y>x2,y2": a drag from one to the other over the entry's time). */
-static int auto_touch_at(Uint64 now, int *x, int *y, int *layer) {
-    if (!(auto_keys(now) & AUTO_TOUCH)) return 0;
-    *x = SCREEN_W / 2;
-    *y = SCREEN_H / 2;
-    *layer = 0;
-    const char *pos = getenv("EGG_TOUCH_POS");
-    int idx = 0;
-    float f = 0;
-    for (int i = 0; i < autokey_count; i++) {
-        if (autokeys[i].key != AUTO_TOUCH) continue;
-        if (now >= autokeys[i].at && now < autokeys[i].until) {
-            f = (float)(now - autokeys[i].at) / (float)(autokeys[i].until - autokeys[i].at);
-            break;
-        }
-        idx++;
-    }
-    for (int i = 0; pos && *pos; i++) {
-        int px, py, qx, qy, b = *pos == 'b'; /* "b<x>,<y>": a point of the battle UI's layer */
-        int got = sscanf(pos + b, "%d,%d>%d,%d", &px, &py, &qx, &qy);
-        if (got == 4) px += (int)SDL_lroundf((float)(qx - px) * f), py += (int)SDL_lroundf((float)(qy - py) * f);
-        if (got >= 2) *x = px, *y = py, *layer = b;
-        if (i == idx) break;
-        pos = strchr(pos, ';');
-        if (pos) pos++;
-    }
-    return 1;
-}
-
-static int auto_touch(Uint64 now, int *x, int *y) {
-    int layer;
-    return auto_touch_at(now, x, y, &layer) && !layer;
-}
-
-/* ---- presentation ---- */
-
-#ifndef EGG_VITA
-static uint32_t top_px[SCREEN_W * SCREEN_H], bottom_px[SCREEN_W * SCREEN_H], main_px[VIDEO_LINE_MAX * VIDEO_ROWS_MAX];
-static const uint32_t *const screens[3] = {top_px, bottom_px, main_px};
-static int main_w = SCREEN_W, main_h = SCREEN_H; /* main_px: rows of this width (widescreen), this many (zoom out) */
-static uint32_t party_px[VIDEO_LINE_MAX * VIDEO_ROWS_MAX]; /* main screen's party layer (camera smoothing) */
-static uint32_t still_px[VIDEO_LINE_MAX * VIDEO_ROWS_MAX]; /* main screen's still layer (camera smoothing) */
-static uint32_t ui_px[VIDEO_LINE_MAX * VIDEO_ROWS_MAX];     /* main screen's UI layer (zoom out) */
-/* The screens' sources for HD graphics mods (gfx_mod.c). */
-static VideoHd hd_top[SCREEN_W * SCREEN_H], hd_bottom[SCREEN_W * SCREEN_H], hd_main[VIDEO_LINE_MAX * VIDEO_ROWS_MAX],
-    hd_party[VIDEO_LINE_MAX * VIDEO_ROWS_MAX], hd_still[VIDEO_LINE_MAX * VIDEO_ROWS_MAX], hd_ui[VIDEO_LINE_MAX * VIDEO_ROWS_MAX];
-static uint16_t hd_palette[RT_PALETTE_SIZE / 2];
-static VideoHdFrame hd = {hd_top, hd_bottom, hd_main, hd_party, hd_still, hd_ui, hd_palette, 0};
-static int party_on, still_on, ui_on;
-static VideoStill still_at;
-#endif
-
-
-/* EGG_SHOTS=<dir>: save the screens (top, bottom, and the main screen of single screen mode, which may be
- * wider, stacked, native, black beside narrower ones) and the presented window as BMP files, every
- * EGG_SHOT_MS ms (default 3000) starting EGG_SHOT_FROM ms after start (bring-up aid; EGG_SHOT_MS=1 captures
- * every presented frame). */
-/* Camera smoothing, one axis: the view is shown `lag` pixels from the camera of the frame on screen. A camera step
- * leaves the view where it was (the lag grows by the step), then the lag glides to 0, linearly, over the time the
- * camera took for its previous step: one game frame while walking (2 px a frame), four in a slow pan that moves
- * 1 px every fourth frame, so that pan advances a quarter pixel a frame instead of a pixel then three stops.
- * Longer gaps than VIDEO_GLIDE_FRAMES: the camera was at rest, the step glides over one frame. */
-typedef struct Glide { float from; uint64_t t0, dur, last_step; } Glide;
-
-static float glide_lag(const Glide *g, uint64_t t) {
-    if (t >= g->t0 + g->dur) return 0;
-    return t <= g->t0 ? g->from : g->from * (1.0f - (float)(t - g->t0) / (float)g->dur);
-}
-
-static void glide_step(Glide *g, int step, uint64_t t, uint64_t period) {
-    if (!step) return;
-    uint64_t frames = g->last_step && t > g->last_step ? (t - g->last_step + period / 2) / period : 0;
-    float lag = SDL_clamp(glide_lag(g, t) - (float)step, (float)-VIDEO_SLIDE_MAX, (float)VIDEO_SLIDE_MAX);
-    *g = (Glide){lag, t, (frames >= 1 && frames <= VIDEO_GLIDE_FRAMES ? frames : 1) * period, t};
-}
-
-/* An even beat from ticks that come about every `period` but each a little early or late (the threads' wakeups: game
- * frames 15.7-17.5 ms apart, presents 7-9.5 ms apart against a screen refreshing every 8.3 ms). The glide is timed
- * from the beats: timed from the ticks, the view landed up to a sixth of a step off its even spacing, which a camera
- * walking at 144 fps showed as a judder. A tick far from the beat (a pause, a skipped frame) starts it over. */
-typedef struct Beat { uint64_t t; } Beat;
-
-static uint64_t beat(Beat *b, uint64_t t, uint64_t period) {
-    int64_t off = (int64_t)(t - (b->t + period));
-    b->t = b->t && off > -(int64_t)period / 4 && off < (int64_t)period / 4 ? b->t + period + off / 8 : t;
-    return b->t;
-}
-
-#ifndef EGG_VITA
-static void save_shot(const char *dir, int n) {
-    SDL_Surface *s = SDL_CreateSurface(main_w, SCREEN_H * 2 + main_h, SDL_PIXELFORMAT_ABGR8888);
-    if (!s) return;
-    SDL_ClearSurface(s, 0, 0, 0, 1);
-    for (int i = 0; i < 3; i++) {
-        int w = i == 2 ? main_w : SCREEN_W;
-        for (int y = 0; y < (i == 2 ? main_h : SCREEN_H); y++) {
-            memcpy((uint8_t *)s->pixels + (size_t)(y + i * SCREEN_H) * s->pitch, &screens[i][y * w], (size_t)w * 4);
-        }
-    }
-    char path[1024];
-    snprintf(path, sizeof path, "%s/shot_%04d.bmp", dir, n);
-    if (SDL_SaveBMP(s, path)) rt_log("screenshot %s", path);
-    SDL_DestroySurface(s);
-    snprintf(path, sizeof path, "%s/window_%04d.bmp", dir, n);
-    display_capture(path);
-}
-#endif
-
-/* The app going to the background (phones; SDL calls this as the event is sent): the resume state written, as the
- * system may end the process there without warning, and the game held until the app is back. */
 static bool SDLCALL app_events(void *data, SDL_Event *e) {
     (void)data;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND && !SDL_GetAtomicInt(&game_finished)) {
@@ -513,23 +186,8 @@ static bool SDLCALL app_events(void *data, SDL_Event *e) {
     return true;
 }
 
-/* The first gamepad connected, opened; NULL if none. The game's loop opens one when it starts: SDL announces the
- * gamepads connected at launch once, as events the start-up screens' loop (game_build.c) has already taken, so
- * waiting for SDL_EVENT_GAMEPAD_ADDED left them unread until turned off and on again. */
-static SDL_Gamepad *first_gamepad(void) {
-    int count = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&count);
-    SDL_Gamepad *pad = ids && count > 0 ? SDL_OpenGamepad(ids[0]) : NULL;
-    SDL_free(ids);
-    int joys = 0;
-    SDL_free(SDL_GetJoysticks(&joys));
-    rt_log("gamepad: %s (%d gamepads, %d joysticks)", !pad ? "none" : SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "unnamed", count, joys);
-    return pad;
-}
-
 int main(int argc, char **argv) {
     open_log();
-#ifdef EGG_VITA
     {
         int rc = sceKernelChangeThreadCpuAffinityMask(SCE_KERNEL_THREAD_ID_SELF, 0x40000);
         if (rc < 0) rt_log("vita: main affinity failed (0x%08x)", (unsigned)rc);
@@ -542,82 +200,39 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     SDL_SetHint(SDL_HINT_VITA_ENABLE_BACK_TOUCH, "0");
-#endif
-#ifdef __ANDROID__
-    /* Landscape, either way up (the manifest's sensorLandscape): SDL otherwise lets a resizable window turn to
-     * portrait. Portrait comes as a layout of its own (later). */
-    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
-#endif
-#ifdef EGG_VITA
-    if (!SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
+
+    if (!SDL_Init(SDL_INIT_EVENTS)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL_Init: %s", SDL_GetError());
         vita_exit_clean(1);
-        return 1;
     }
     SceTouchPanelInfo touch_panel;
-    memset(&touch_panel, 0, sizeof(touch_panel));
+    memset(&touch_panel, 0, sizeof touch_panel);
     int vita_touch_ready = (sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START) >= 0 &&
                             sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0);
     if (!vita_touch_ready) rt_log("vita: front touch init failed");
-#else
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL_Init: %s", SDL_GetError());
-        return 1;
-    }
-#endif
+
     vita_prof_mark_boot("sdl_init");
-    if (!display_init()) {
-#ifdef EGG_VITA
-        vita_exit_clean(1);
-#endif
-        return 1;
-    }
+    if (!display_init()) vita_exit_clean(1);
     vita_prof_mark_boot("display_init");
     vita_prof_log_memory("post_display");
-#ifdef EGG_VITA
+
     {
         const char *diag = SDL_getenv("EGG_VITA_DIAG");
         if (diag && strcmp(diag, "1") == 0) display_run_vita_diag();
     }
-#endif
-    parse_autokeys(getenv("EGG_AUTOKEYS"));
-    game_build_test_touch(auto_touch);
-    sp_start(); /* Steam shows the game played, with a Steam copy connected */
+
     controls_init();
-#ifdef __ANDROID__
-    if (!android_storage_screen(auto_keys)) return 1; /* the shared EggOfTime folder: asks for access (keys bound) */
-#endif
-    if (!game_build_prepare(argc > 1 ? argv[1] : NULL)) { /* the ROM and the game code */
-#ifdef EGG_VITA
-        vita_exit_clean(1);
-#endif
-        return 1;
-    }
-    st_check(); /* EGG_STEAMTEXT_CHECK=1: the Steam text codec against the ROM, then exits */
-    steam_music_check(); /* EGG_STEAMMUSIC_CHECK=1: the Steam music tracks, then exits */
-    cheevos_init(); /* RetroAchievements: logs in with the saved login */
-    la_init(ra_active); /* Egg of Time's own achievements, while RetroAchievements is logged out */
-    if (display_setting_get(SET_MODS)) gfxmod_load(); /* graphics mods: into the ROM in memory, and HD art */
-#ifndef EGG_VITA
-    button_art_load(); /* the game's button icons as the gamepad's (after the mods: their tiles as they left them) */
-#endif
-    st_init(); /* the Steam translation, when chosen: the game's text files rebuilt in the ROM in memory */
+    if (!game_build_prepare(argc > 1 ? argv[1] : NULL)) vita_exit_clean(1);
+    st_init();
     spu_open_output();
     vita_prof_log_memory("post_audio");
-    /* A resume state: ask the player first (not when a test loads its own state) */
-    resume_init();
-    if (!getenv("EGG_LOAD_STATE") && !resume_offer(auto_keys)) {
-#ifdef EGG_VITA
-        vita_exit_clean(1);
-#endif
-        return 1;
-    }
 
-    /* Deep C call chains (recompiled calls + tail calls) need a large host stack. */
+    resume_init();
+    if (!getenv("EGG_LOAD_STATE") && !resume_offer()) vita_exit_clean(1);
+
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *)game_thread);
     SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, "arm9");
-#ifdef EGG_VITA
     const char *arm9_env = SDL_getenv("EGG_VITA_ARM9_STACK_KB");
     int arm9_kb = arm9_env && *arm9_env ? SDL_atoi(arm9_env) : 8192;
     arm9_kb = SDL_clamp(arm9_kb, 256, 32768);
@@ -625,185 +240,63 @@ int main(int argc, char **argv) {
     SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, arm9_stack_bytes);
     vita_prof_pool_set(VITA_POOL_ARM9_STACK, (uint64_t)arm9_stack_bytes);
     rt_log("vita arm9 stack budget: %d KiB", arm9_kb);
-#else
-    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 64 << 20);
-#endif
+
     SDL_Thread *t = SDL_CreateThreadWithProperties(props);
     SDL_DestroyProperties(props);
     if (!t) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL_CreateThread: %s", SDL_GetError());
-#ifdef EGG_VITA
         vita_exit_clean(1);
-#endif
-        return 1;
     }
     SDL_DetachThread(t);
     vita_prof_log_memory("post_arm9");
     SDL_AddEventWatch(app_events, NULL);
 
-    /* EGG_DUMP_RAM=<file>: write main RAM to <file>.<n> at the times (ms) listed in EGG_DUMP_AT
-     * (default 3000) (bring-up aid). */
-    const char *dump_path = getenv("EGG_DUMP_RAM");
-    const char *dump_times = getenv("EGG_DUMP_AT") ? getenv("EGG_DUMP_AT") : "3000";
-    Uint64 start_ticks = SDL_GetTicks();
-    int dump_n = 0;
-    /* EGG_WATCH=1: every 2 s, log the running game thread's call stack (racy snapshot; bring-up aid). */
-    int watch = getenv("EGG_WATCH") != NULL;
-    Uint64 watch_at = SDL_GetTicks() + 2000;
     const char *shots = getenv("EGG_SHOTS");
     Uint64 shot_every = getenv("EGG_SHOT_MS") ? (Uint64)atoi(getenv("EGG_SHOT_MS")) : 3000;
     Uint64 shot_at = SDL_GetTicks() + (getenv("EGG_SHOT_FROM") ? (Uint64)atoi(getenv("EGG_SHOT_FROM")) : shot_every);
     int shot_n = 0;
-
-    /* EGG_STATE_SAVE_TO=<file>: save states go there instead of beside the ROM (tests). */
     if (getenv("EGG_STATE_SAVE_TO")) snprintf(rt_state_save_path, sizeof rt_state_save_path, "%s", getenv("EGG_STATE_SAVE_TO"));
-    /* EGG_LOAD_STATE=<file>: start from a save state. */
     if (getenv("EGG_LOAD_STATE")) {
         snprintf(rt_state_load_path, sizeof rt_state_load_path, "%s", getenv("EGG_LOAD_STATE"));
         rt_state_request = RT_STATE_LOAD;
     }
-    uint32_t auto_prev = 0;
-    SDL_Gamepad *pad = first_gamepad();
-    uint64_t shown_serial = 0, shown_t = 0, game_period = SDL_NS_PER_SECOND / 60;
-    Glide glide_x = {0}, glide_y = {0};
+
+    uint64_t shown_serial = 0;
     int running = 1;
-    uint64_t next_present = SDL_GetTicksNS();
-    Beat frame_beat = {0}, present_beat = {0};
-    uint64_t present_period = SDL_NS_PER_SECOND / 60, presented_t = 0;
-    /* EGG_LOG_FPS=1: log window frames and game frames (VBlanks) per second. */
     int log_fps = getenv("EGG_LOG_FPS") != NULL, presented = 0;
-    Uint64 fps_at = SDL_GetTicks() + 1000, game_frames = rt_frame_count, drawn_from = 0; /* drawn: frames not skipped */
-    /* Holding Exit game's key or button for EXIT_HOLD_MS quits. The message waits, as that button can also be pressed
-     * (the gamepad's SELECT). */
+    Uint64 fps_at = SDL_GetTicks() + 1000, game_frames = rt_frame_count, drawn_from = 0;
     enum { EXIT_HOLD_MS = 3000, EXIT_MESSAGE_MS = 500 };
     Uint64 exit_since = 0;
-#ifndef EGG_VITA
-    /* The mouse cursor hides after CURSOR_HIDE_MS without mouse use, and shows again when the mouse moves. */
-    enum { CURSOR_HIDE_MS = 2000 };
-    Uint64 mouse_used = SDL_GetTicks();
-#endif
-    int save_held = 0, load_held = 0; /* the Save state and Load state inputs (System Settings > Controls) */
-    /* A press of the left button (a tap: Android makes taps clicks) holds the touch at least TAP_MS, where it was
-     * pressed: a tap shorter than a game frame still reaches the game. */
-    enum { TAP_MS = 60 };
-    Uint64 tap_until = 0;
-    /* While a cutscene plays, a tap only shows "Tap again to skip" for SKIP_HINT_MS; a second one in that time is a
-     * touch (the skip, for the game's player and the replacements alike), held SKIP_TOUCH_MS at the bottom screen's
-     * centre. START still skips at once. */
-    enum { SKIP_HINT_MS = 2500, SKIP_TOUCH_MS = 100 };
-    Uint64 skip_hint_until = 0, skip_touch_until = 0;
-    /* The battle UI: the game's battle menu often takes a first touch as choosing a button (framing it teal) and a
-     * second as picking it (a button not chosen yet, and after Back even the chosen one). A tap is both: once released,
-     * if the button it touched is there and chosen, a second touch where the first was (again while it stays so, up to
-     * SECOND_TRIES: the game drops touches while a monster acts). A touch that
-     * picked changed the screen (the menu's state, not only the button: a list's first cell sits where the next
-     * screen's chosen one does): no second one. Looked at SECOND_FRAMES game frames after the touch, when the battle
-     * UI shows the game's answer (the game takes several frames to open the next menu, and the bottom screen is
-     * drawn every other frame there: video.c bottom_rows).
-     * A button's touch waits for the release. A list (battle_list.c) scrolls under a finger pressed on it: a press
-     * that moves is a drag and picks nothing; a tap on an entry has the game choose it, then touches it there. Run
-     * and Back act while held. */
-    /* Held TAP_MS and HOLD_FRAMES game frames: the game takes a menu's touch after 8 of its frames (the J7: 6 do
-     * nothing). */
+    int save_held = 0, load_held = 0;
+    enum { TAP_MS = 60, SKIP_HINT_MS = 2500, SKIP_TOUCH_MS = 100 };
+    Uint64 tap_until = 0, skip_hint_until = 0, skip_touch_until = 0;
     enum { SECOND_FRAMES = 20, SECOND_TRIES = 6, HOLD_FRAMES = 10 };
-    int bui_pressed = 0, bui_tap = 0, bui_tapped = 0, bui_wait = 0, bui_tries = 0, bui_bx = 0, bui_by = 0, bui_state = 0, bui_once = 0, bui_cmd = -1, bui_cmd_wait = 0, bui_a_tries = 0;
-    Uint64 bui_a_from = 0, bui_a_until = 0, bui_a_ms = 0; /* a command picked with A: held from that frame, till then */ /* the state pressed in */
-    int bui_entry = -1, bui_on_list = 0; /* the list's entry pressed (-1: a button); the press began on the list */
-    int bui_tx = 0, bui_ty = 0; /* the touch the runtime holds until bui_touch_until: the tap or its second */
-    uint64_t bui_release = 0, bui_touch_from = 0; /* shown_serial when the tap's touch ended; began */
+    int bui_pressed = 0, bui_tap = 0, bui_tapped = 0, bui_wait = 0, bui_tries = 0, bui_bx = 0, bui_by = 0, bui_state = 0;
+    int bui_once = 0, bui_cmd = -1, bui_cmd_wait = 0, bui_a_tries = 0;
+    Uint64 bui_a_from = 0, bui_a_until = 0, bui_a_ms = 0;
+    int bui_entry = -1, bui_on_list = 0;
+    int bui_tx = 0, bui_ty = 0;
+    uint64_t bui_release = 0, bui_touch_from = 0;
     Uint64 bui_touch_until = 0;
-    uint32_t pad_prev = 0;
     float tap_wx = 0, tap_wy = 0;
-#ifdef EGG_VITA
     int vita_touch_down = 0;
     SDL_FingerID vita_touch_id = 0;
     float vita_tx = 0, vita_ty = 0;
     int first_frame_marked = 0;
     display_invalidate_all();
-#endif
+
     while (running && !SDL_GetAtomicInt(&game_finished)) {
         if (SDL_CompareAndSwapAtomicInt(&vita_resumed, 1, 0)) {
-            next_present = SDL_GetTicksNS();
-            presented_t = 0;
-            frame_beat = (Beat){0};
-            present_beat = (Beat){0};
             display_invalidate_all();
             vita_prof_log_memory("resume");
         }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            display_event(&e);
-            vpad_event(&e);
             if (e.type == SDL_EVENT_QUIT) running = 0;
-            else if (controls_capture(&e)) continue; /* System Settings > Controls: rebinding */
-            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK && sysmenu_is_open() &&
-                     tmenu_wanted()) {
-                tmenu_back(); /* the phone's Back: back a page, or the menu closed */
-                continue;
-            }
-            else if (sysmenu_text_event(&e)) continue; /* System Settings > RetroAchievements: typing */
-#ifndef EGG_VITA
-            else if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-                     e.type == SDL_EVENT_MOUSE_WHEEL) {
-                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-                    Uint64 now = SDL_GetTicks();
-                    if (!movie_running() || sysmenu_is_open()) {
-                        tap_until = now + TAP_MS, tap_wx = e.button.x, tap_wy = e.button.y;
-                    } else if (now < skip_hint_until) {
-                        skip_touch_until = now + SKIP_TOUCH_MS, skip_hint_until = 0;
-                        display_hint("", 0);
-                    } else {
-                        skip_hint_until = now + SKIP_HINT_MS;
-#ifdef __ANDROID__
-                        display_hint(ui_text("Tap again to skip"), SKIP_HINT_MS);
-#else
-                        display_hint(ui_text("Click again to skip"), SKIP_HINT_MS);
-#endif
-                    }
-                }
-                mouse_used = SDL_GetTicks();
-                if (!SDL_CursorVisible()) SDL_ShowCursor();
-            } else if (e.type == SDL_EVENT_WINDOW_MOUSE_ENTER || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-                /* A hide done while the window lacked the pointer may not have reached it (Wayland, gamescope):
-                 * SDL_SetCursor(NULL) applies the hidden cursor again. */
-                if (!SDL_CursorVisible()) SDL_SetCursor(NULL);
-            }
-#endif
-            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && display_key(e.key.scancode)) {
-                continue;
-            } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F1 && !e.key.repeat) {
-                sysmenu_f1(); /* System Settings, anywhere */
-            } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F5 && !e.key.repeat) {
-                rt_state_request = RT_STATE_SAVE;
-            } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F7 && !e.key.repeat) {
-                rt_state_load_path[0] = 0;
-                rt_state_request = RT_STATE_LOAD;
-            } else if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) {
-                pad = SDL_OpenGamepad(e.gdevice.which);
-            } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && e.gdevice.which == SDL_GetGamepadID(pad)) {
-                SDL_CloseGamepad(pad);
-                pad = first_gamepad(); /* another one still connected, if any */
-            }
         }
-        uint32_t autok = auto_keys(SDL_GetTicks());
-        uint32_t pad_act = vpad_actions(); /* the virtual pad's extra buttons: as F5, F7, F1, fast forward */
-        if (pad_act & ~pad_prev & VPAD_SAVE) rt_state_request = RT_STATE_SAVE;
-        if (pad_act & ~pad_prev & VPAD_LOAD) sysmenu_ask_load(); /* asked first, Yes or No (a thumb may land on it) */
-        if (pad_act & ~pad_prev & VPAD_MENU) sysmenu_f1();
-        pad_prev = pad_act;
-        if (autok & ~auto_prev & AUTO_SAVE) rt_state_request = RT_STATE_SAVE;
-        if (autok & ~auto_prev & AUTO_LOAD) {
-            rt_state_load_path[0] = 0;
-            rt_state_request = RT_STATE_LOAD;
-        }
-        if (autok & ~auto_prev & AUTO_REBOOT) rt_state_request = RT_STATE_REBOOT;
-        if (autok & ~auto_prev & AUTO_MENU) sysmenu_f1();
-        if (autok & ~auto_prev & AUTO_LAYOUT) display_key(SDL_SCANCODE_F2);
-        if (autok & ~auto_prev & AUTO_SWAP) display_key(SDL_SCANCODE_F3);
-        if (autok & ~auto_prev & AUTO_FILTER) display_key(SDL_SCANCODE_F4);
-        auto_prev = autok;
+
         controls_poll_vita();
-        if (controls_held(pad, CTL_EXIT_GAME) || (autok & AUTO_ESC)) {
+        if (controls_held(CTL_EXIT_GAME)) {
             if (!exit_since) exit_since = SDL_GetTicks();
             Uint64 held = SDL_GetTicks() - exit_since;
             if (held >= EXIT_MESSAGE_MS) display_message(ui_text("Exiting..."), 100);
@@ -811,11 +304,10 @@ int main(int argc, char **argv) {
         } else {
             exit_since = 0;
         }
-        cheevos_poll();
-        la_poll();
+
         resume_tick();
-        /* Pressed, not held, and not in the menu, where a key can be typed or being assigned. F5 and F7 stay above. */
-        int save_now = controls_held(pad, CTL_SAVE_STATE), load_now = controls_held(pad, CTL_LOAD_STATE);
+
+        int save_now = controls_held(CTL_SAVE_STATE), load_now = controls_held(CTL_LOAD_STATE);
         if (!sysmenu_is_open()) {
             if (save_now && !save_held) rt_state_request = RT_STATE_SAVE;
             if (load_now && !load_held) {
@@ -825,11 +317,7 @@ int main(int argc, char **argv) {
         }
         save_held = save_now;
         load_held = load_now;
-        /* Touch: left mouse button (or a tap) on the bottom screen, when it is shown; on the main screen shown alone
-         * in single screen mode, traced back to the bottom screen where the main screen took it from (video.c), or a
-         * button of the runtime's own (System Settings: SELECT for the menu). Test taps (EGG_AUTOKEYS TOUCH, at
-         * EGG_TOUCH_POS) land there too: on the bottom screen when shown, else on the main screen. */
-#ifdef EGG_VITA
+
         if (vita_touch_ready) {
             SceTouchData tdata = {0};
             if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &tdata, 1) > 0) {
@@ -847,8 +335,7 @@ int main(int argc, char **argv) {
                         vita_prof_record_first_input();
                         vita_touch_down = 1;
                         vita_touch_id = (SDL_FingerID)tdata.report[i].id;
-                        vita_tx = vx;
-                        vita_ty = vy;
+                        vita_tx = vx, vita_ty = vy;
                         Uint64 now_t = SDL_GetTicks();
                         if (!movie_running() || sysmenu_is_open()) {
                             tap_until = now_t + TAP_MS, tap_wx = vx, tap_wy = vy;
@@ -862,8 +349,7 @@ int main(int argc, char **argv) {
                         found = 1;
                         break;
                     } else if ((SDL_FingerID)tdata.report[i].id == vita_touch_id) {
-                        vita_tx = vx;
-                        vita_ty = vy;
+                        vita_tx = vx, vita_ty = vy;
                         found = 1;
                         break;
                     }
@@ -871,6 +357,7 @@ int main(int argc, char **argv) {
                 if (!found) vita_touch_down = 0;
             }
         }
+
         float mx = 0.0f, my = 0.0f;
         int in_movie = movie_running();
         if (!in_movie && skip_hint_until) {
@@ -882,93 +369,63 @@ int main(int argc, char **argv) {
         if (down) mx = tap_wx, my = tap_wy;
         if (allow_touch && vita_touch_down) {
             down = 1;
-            mx = vita_tx;
-            my = vita_ty;
+            mx = vita_tx, my = vita_ty;
         }
-#else
-        float mx, my;
-        SDL_MouseButtonFlags mb = SDL_GetMouseState(&mx, &my);
-        int in_movie = movie_running(); /* taps count only twice (skip_hint_until) */
-        if (!in_movie && skip_hint_until) {
-            if (SDL_GetTicks() < skip_hint_until) display_hint("", 0); /* the cutscene ended: the hint goes too */
-            skip_hint_until = 0;
-        }
-        int down = !in_movie && ((mb & SDL_BUTTON_LMASK) || SDL_GetTicks() < tap_until);
-        if (!(mb & SDL_BUTTON_LMASK) && down) mx = tap_wx, my = tap_wy;
-#endif
-        int tx_, ty_, touching = 0, tap_select = 0, tap_got = SS_TAP_NONE;
-        int auto_finger = 0; /* a test's touch (EGG_AUTOKEYS) on the main screen shown alone */
-        static int finger_main_y; /* the finger's row of the main screen shown alone (kept while it is off it) */
-        /* The one-screen DS battle UI (battle_ui.c): its buttons touch the hidden bottom screen's; Run holds L+R,
-         * Back presses B; elsewhere a tap does nothing. Test taps: EGG_TOUCH_POS "b<x>,<y>", a point of its layer. */
-        int battle_ui = display_battle_ui_shown() && !sysmenu_is_open(), bui_action = BUI_HIT_NONE, ax, ay, alayer;
-        int auto_on = auto_touch_at(SDL_GetTicks(), &ax, &ay, &alayer);
-        float bwx = mx, bwy = my;
-        if (battle_ui && auto_on && alayer && display_battle_layer_point(ax, ay, &bwx, &bwy)) down = 1;
+
+        int tx_ = 0, ty_ = 0, touching = 0, tap_select = 0, tap_got = SS_TAP_NONE;
+        static int finger_main_y;
+        int battle_ui = display_battle_ui_shown() && !sysmenu_is_open(), bui_action = BUI_HIT_NONE;
         Uint64 now_ms = SDL_GetTicks();
-        /* System Settings by touch (touch_menu.c): every touch is the menu's while it is open, none the game's; told
-         * also while it is closed, so the press that opens it is not taken as a tap. */
-        int menu_touch = sysmenu_is_open() && tmenu_wanted(), mlx = 0;
+        int menu_touch = sysmenu_is_open(), mlx = 0;
         float mly = 0;
-        if (menu_touch && auto_on && alayer) tmenu_finger(1, ax, (float)ay, now_ms);
-        else tmenu_finger(down && (!menu_touch || display_menu_point(mx, my, &mlx, &mly)), mlx, mly, now_ms);
-#ifdef __ANDROID__
-        static int back_trapped = -1; /* the phone's Back reaches the menu (tmenu_back) while it is open */
-        if (back_trapped != menu_touch) SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, menu_touch ? "1" : "0"), back_trapped = menu_touch;
-        static int keyboard_was; /* the phone's Back hides the keyboard itself, unseen here: the typing ends with it */
-        int keyboard = display_screen_keyboard_shown();
-        if (keyboard_was && !keyboard && sysmenu_typing()) sysmenu_stop_typing();
-        keyboard_was = keyboard;
-#endif
+        tmenu_finger(down && (!menu_touch || display_menu_point(mx, my, &mlx, &mly)), mlx, mly, now_ms);
+
         if (battle_ui && down) {
             int lit, bx, by;
             float row;
-            int act = display_battle_tap(bwx, bwy, &bx, &by, &lit, &row);
-            if (!bui_pressed) { /* a press: a tap, unless it moves; it ends a fling and a second touch to come */
-                bui_tap = act == BUI_HIT_TOUCH || act == BUI_HIT_ENTRY || act == BUI_HIT_SWITCH, bui_tapped = bui_wait = bui_tries = 0, bui_touch_until = 0;
-                bui_once = act == BUI_HIT_SWITCH; /* a card: one touch, no second (it would pick the command) */
+            int act = display_battle_tap(mx, my, &bx, &by, &lit, &row);
+            if (!bui_pressed) {
+                bui_tap = act == BUI_HIT_TOUCH || act == BUI_HIT_ENTRY || act == BUI_HIT_SWITCH;
+                bui_tapped = bui_wait = bui_tries = 0, bui_touch_until = 0;
+                bui_once = act == BUI_HIT_SWITCH;
                 bui_cmd = act == BUI_HIT_COMMAND ? bx : -1;
-                if (act == BUI_HIT_AUTO) auto_battle_toggle(); /* on the press, as X */
+                if (act == BUI_HIT_AUTO) auto_battle_toggle();
                 if (act == BUI_HIT_COMMAND) bui_tap = 1, bui_state = display_battle_state();
                 bui_on_list = act == BUI_HIT_ENTRY, bui_entry = bui_on_list ? bx : -1;
                 if (act == BUI_HIT_TOUCH || act == BUI_HIT_SWITCH) bui_bx = bx, bui_by = by, bui_state = display_battle_state();
-                /* A target other than the lit one: the tap only shows it (the game's hand on it, its name above), one
-                 * touch; a tap on the lit one chooses it. */
                 if (act == BUI_HIT_TOUCH && bui_state == BUI_TARGETS && !lit) bui_once = 1;
             }
             if (battle_list_finger(1, bui_on_list, row, now_ms)) bui_tap = 0;
             else if (act == BUI_HIT_RUN || act == BUI_HIT_BACK) bui_action = act;
         } else if (battle_ui) {
             battle_list_finger(0, 0, 0, now_ms);
-            if (bui_pressed && bui_tap && bui_entry >= 0) { /* an entry: chosen first (battle_list_touch) */
+            if (bui_pressed && bui_tap && bui_entry >= 0) {
                 battle_list_pick(bui_entry);
                 bui_tap = 0;
-            } else if (bui_pressed && bui_tap && bui_cmd >= 0) { /* a command: the game's cursor on it, then A */
+            } else if (bui_pressed && bui_tap && bui_cmd >= 0) {
                 battle_list_command(bui_cmd);
                 bui_cmd_wait = 1, bui_a_tries = 0, bui_tap = 0;
-            } else if (bui_pressed && bui_tap) { /* released without moving: the tap's touch */
+            } else if (bui_pressed && bui_tap) {
                 bui_tx = bui_bx, bui_ty = bui_by, bui_touch_until = now_ms + TAP_MS, bui_touch_from = shown_serial;
                 bui_tap = 0, bui_tapped = 1;
             } else if (bui_tapped && now_ms >= bui_touch_until && shown_serial >= bui_touch_from + HOLD_FRAMES) {
-                bui_wait = !bui_once, bui_release = shown_serial, bui_tapped = 0; /* the second touch soon */
+                bui_wait = !bui_once, bui_release = shown_serial, bui_tapped = 0;
             } else if (bui_wait && shown_serial >= bui_release + SECOND_FRAMES) {
                 if (display_battle_state() == bui_state && display_battle_lit_at(bui_bx, bui_by) && bui_tries++ < SECOND_TRIES)
-                    bui_tx = bui_bx, bui_ty = bui_by, bui_touch_until = now_ms + TAP_MS, bui_touch_from = shown_serial,
-                    bui_tapped = 1; /* looked at again after it: the game drops touches while a monster acts */
+                    bui_tx = bui_bx, bui_ty = bui_by, bui_touch_until = now_ms + TAP_MS, bui_touch_from = shown_serial, bui_tapped = 1;
                 bui_wait = 0;
             }
         }
-        if (battle_ui && bui_cmd_wait && battle_list_command_written()) /* written: A, held as a touch would be */
+        if (battle_ui && bui_cmd_wait && battle_list_command_written())
             bui_cmd_wait = 0, bui_a_from = shown_serial, bui_a_until = now_ms + TAP_MS, bui_a_ms = 1;
         else if (battle_ui && bui_a_ms && now_ms >= bui_a_until && shown_serial >= bui_a_from + HOLD_FRAMES + SECOND_FRAMES) {
-            /* not taken (the game drops input while a monster acts): A again, while the commands stay */
             if (display_battle_state() == bui_state && bui_a_tries++ < SECOND_TRIES)
                 bui_a_from = shown_serial, bui_a_until = now_ms + TAP_MS;
             else bui_a_ms = 0;
         }
         if (!battle_ui) bui_cmd_wait = 0, bui_a_ms = 0;
         int lbx, lby;
-        if (battle_ui && battle_list_touch(&lbx, &lby)) { /* the entry tapped is chosen: its touch */
+        if (battle_ui && battle_list_touch(&lbx, &lby)) {
             bui_bx = bui_tx = lbx, bui_by = bui_ty = lby, bui_state = display_battle_state(), bui_tries = bui_wait = 0;
             bui_touch_until = now_ms + TAP_MS, bui_touch_from = shown_serial, bui_tapped = 1;
         }
@@ -976,38 +433,25 @@ int main(int argc, char **argv) {
             touching = 1, tx_ = bui_tx, ty_ = bui_ty;
         bui_pressed = battle_ui && down;
         if (!battle_ui) bui_tap = bui_tapped = bui_wait = 0, bui_touch_until = 0;
+
         if (menu_touch) {
-            /* the menu's: not the game's */
+            /* handled by touch_menu.c */
         } else if (!battle_ui && down && display_touch(mx, my, &tx_, &ty_)) {
             touching = 1;
         } else if (!battle_ui && down && ss_main_alone() && !sysmenu_is_open() && display_screen_point(mx, my, 0, &tx_, &ty_)) {
             finger_main_y = ty_;
             tap_got = video_main_tap(tx_, ty_, &tx_, &ty_);
             touching = tap_got == SS_TAP_TOUCH, tap_select = tap_got == SS_TAP_MENU;
-        } else if (!battle_ui && second_display_touch(&tx_, &ty_)) { /* the bottom screen on a second display (Android) */
-            touching = 1;
         }
-        int tx, ty;
-        if (!battle_ui && !menu_touch && auto_touch(SDL_GetTicks(), &tx, &ty)) {
-            touching = 1, tx_ = tx, ty_ = ty;
-            if (ss_main_alone() && !sysmenu_is_open()) {
-                finger_main_y = ty, auto_finger = 1;
-                tap_got = video_main_tap(tx, ty, &tx_, &ty_);
-                touching = tap_got == SS_TAP_TOUCH, tap_select = tap_got == SS_TAP_MENU;
-            }
-        }
-        /* The runtime's key buttons, held while touched; a drag (the age selector's ring): one Up or Down pulse per
-         * DRAG_STEP rows moved, pulses apart so the game sees each press. */
-        enum { DRAG_STEP = 14, PULSE_MS = 70, PULSE_GAP_MS = 650 }; /* the game takes no press while it loads the age (~0.5 s) */
+
+        enum { DRAG_STEP = 14, PULSE_MS = 70, PULSE_GAP_MS = 650 };
         static int drag_on, drag_y, drag_pending;
         static Uint64 pulse_until, pulse_next;
         static uint32_t pulse_key;
         uint32_t tap_keys = tap_got == SS_TAP_KEYS ? (uint32_t)(uint16_t)tx_ : 0;
-        if (tap_got != SS_TAP_DRAG) {
-            drag_on = 0;
-        } else if (!drag_on) {
-            drag_on = 1, drag_y = ty_;
-        } else {
+        if (tap_got != SS_TAP_DRAG) drag_on = 0;
+        else if (!drag_on) drag_on = 1, drag_y = ty_;
+        else {
             for (; ty_ - drag_y >= DRAG_STEP; drag_y += DRAG_STEP) drag_pending++;
             for (; drag_y - ty_ >= DRAG_STEP; drag_y -= DRAG_STEP) drag_pending--;
         }
@@ -1017,11 +461,8 @@ int main(int argc, char **argv) {
             pulse_until = now_ms + PULSE_MS, pulse_next = now_ms + PULSE_GAP_MS;
         }
         if (now_ms < pulse_until) tap_keys |= pulse_key;
-        /* A list of the game's items (SS_TAP_LIST, game_list.c: a shop's, the equipment's): a press on it scrolls it under the finger (anywhere, until it is
-         * lifted), or is a tap (lifted having moved under BUI_DRAG_START rows): the chosen item touched (as the game
-         * takes a finger on it), another made the chosen one. While the list does not scroll (four items at most, or
-         * the game shows its purchase box) a tap touches where it began. */
-        enum { LIST_PULSE_MS = 170 }; /* a touch held ~10 game frames: the game takes one after 8 */
+
+        enum { LIST_PULSE_MS = 170 };
         static int list_on, list_moved, list_bx, list_by, list_my, list_tx, list_ty, list_cur_seen = -1;
         static float list_off;
         static BuiScroll list_scroll;
@@ -1031,8 +472,7 @@ int main(int argc, char **argv) {
         float l_max = (float)SDL_max(l_count * GL_PITCH - lp.view, 0);
         if (!l_ready) {
             list_scroll = (BuiScroll){0}, list_cur_seen = -1;
-        } else if (l_cur != list_cur_seen) { /* the game's own view at first and on a jump (the Dojo's tabs); the
-                                              * chosen item kept in view (the view may show fewer rows than the game's) */
+        } else if (l_cur != list_cur_seen) {
             float a = (float)(l_cur * GL_PITCH), b = a + GL_PITCH;
             if (list_cur_seen < 0 || SDL_abs(l_cur - list_cur_seen) > 1) list_off = (float)(l_top * GL_PITCH);
             if (a < list_off) list_off = a;
@@ -1043,12 +483,11 @@ int main(int argc, char **argv) {
         if (list_on) {
             tap_got = SS_TAP_NONE, touching = 0, tap_select = 0;
             list_moved |= SDL_abs(finger_main_y - list_my) >= BUI_DRAG_START;
-            int l_down = down || auto_finger;
-            if (l_ready) battle_ui_scroll(&list_scroll, &list_off, l_max, l_down, (float)finger_main_y, now_ms);
-            if (!l_down) {
+            if (l_ready) battle_ui_scroll(&list_scroll, &list_off, l_max, down, (float)finger_main_y, now_ms);
+            if (!down) {
                 int i = (list_my - lp.my0 + (int)list_off) / GL_PITCH;
                 if (list_moved) {
-                    /* a drag: nothing touched */
+                    /* drag */
                 } else if (!l_ready) {
                     list_tx = list_bx, list_ty = list_by, list_until = now_ms + LIST_PULSE_MS;
                 } else if (i == l_cur) {
@@ -1060,66 +499,41 @@ int main(int argc, char **argv) {
                 list_on = 0;
             }
         } else if (l_ready) {
-            battle_ui_scroll(&list_scroll, &list_off, l_max, 0, 0, now_ms); /* a fling goes on */
+            battle_ui_scroll(&list_scroll, &list_off, l_max, 0, 0, now_ms);
         }
         if (l_ready) list_off = SDL_clamp(list_off, 0.0f, l_max), gl_set_offset(list_off);
-        if (gl_touch(&list_tx, &list_ty)) list_until = now_ms + LIST_PULSE_MS; /* an item picked: its touch */
+        if (gl_touch(&list_tx, &list_ty)) list_until = now_ms + LIST_PULSE_MS;
         if (now_ms < list_until) touching = 1, tx_ = list_tx, ty_ = list_ty;
         if (in_movie && SDL_GetTicks() < skip_touch_until) touching = 1, tx_ = SCREEN_W / 2, ty_ = SCREEN_H / 2;
-        if (touching) {
-            rt_touch_x = tx_;
-            rt_touch_y = ty_;
-        }
+        if (touching) rt_touch_x = tx_, rt_touch_y = ty_;
         rt_touch_down = touching;
-#ifndef EGG_VITA
-        if (mb) mouse_used = SDL_GetTicks(); /* not while a button is held (touching the bottom screen) */
-        if (SDL_CursorVisible() && SDL_GetTicks() - mouse_used >= CURSOR_HIDE_MS) SDL_HideCursor();
-#endif
 
-        uint32_t bui_keys = bui_action == BUI_HIT_RUN ? KEY_L | KEY_R : bui_action == BUI_HIT_BACK ? KEY_B : 0;
+        uint32_t bui_keys = bui_action == BUI_HIT_RUN ? (KEY_L | KEY_R) : bui_action == BUI_HIT_BACK ? KEY_B : 0;
         if (bui_a_ms && (now_ms < bui_a_until || shown_serial < bui_a_from + HOLD_FRAMES)) bui_keys |= KEY_A;
-        if ((down || auto_on) && ss_battle_results() && !sysmenu_is_open()) bui_keys |= KEY_A; /* a won battle's results:
-                                                                                                 * a tap hurries them */
-        uint32_t in_keys = controls_read(pad) | (autok & ~AUTO_HOST) | (tap_select ? KEY_SELECT : 0) | tap_keys | vpad_keys() | bui_keys;
+        if (down && ss_battle_results() && !sysmenu_is_open()) bui_keys |= KEY_A;
+        uint32_t in_keys = controls_read() | (tap_select ? KEY_SELECT : 0) | tap_keys | bui_keys;
         static uint32_t menu_keys_prev;
-        static int was_capturing; /* a key bound in Controls (this frame's or the last's) is not a section step */
+        static int was_capturing;
         int capturing = controls_capturing();
         if (menu_touch && !capturing && !was_capturing && (in_keys & ~menu_keys_prev & (KEY_L | KEY_R)))
             tmenu_section_step(in_keys & KEY_L ? -1 : 1);
         menu_keys_prev = in_keys, was_capturing = capturing;
         rt_keys = sysmenu_input(in_keys);
-        /* Fast forward (2x) while its key or button is held (default: Left Shift, the right trigger), and through a
-         * battle with Auto Battle on (auto_battle.c). */
-        int ff = controls_held(pad, CTL_FAST_FORWARD) || (autok & AUTO_FF) || (pad_act & VPAD_FF) || auto_battle_frame();
+
+        int ff = controls_held(CTL_FAST_FORWARD) || auto_battle_frame();
         rt_set_speed(ff ? 2 : 1);
 
         int cam_dx, cam_dy, cam_cut;
         uint64_t frame_t, serial = video_frame_serial(&cam_dx, &cam_dy, &cam_cut, &frame_t);
         int new_frame = serial != shown_serial;
-#ifdef EGG_VITA
-        (void)glide_x;
-        (void)glide_y;
-        (void)glide_step;
-        (void)glide_lag;
         if (new_frame) {
-            if (shown_serial && frame_t > shown_t) {
-                game_period = (game_period * 7 + SDL_clamp(frame_t - shown_t, 8000000u, 34000000u)) / 8;
-            }
             shown_serial = serial;
-            shown_t = frame_t;
-            frame_t = beat(&frame_beat, frame_t, game_period);
             if (!first_frame_marked) {
                 first_frame_marked = 1;
                 vita_prof_mark_boot("first_frame");
                 vita_prof_log_memory("first_frame");
             }
         }
-        uint64_t now_ns = SDL_GetTicksNS();
-        if (presented_t && now_ns > presented_t) {
-            present_period = (present_period * 15 + SDL_clamp(now_ns - presented_t, 2000000u, 34000000u)) / 16;
-        }
-        presented_t = now_ns;
-        now_ns = beat(&present_beat, now_ns, present_period);
         int sys_open = sysmenu_is_open();
         static uint32_t last_sysmenu_gen;
         static int was_sys_open;
@@ -1130,8 +544,8 @@ int main(int argc, char **argv) {
             if (!was_sys_open || g != last_sysmenu_gen || down) {
                 sys_dirty = 1;
                 last_sysmenu_gen = g;
-                if (tmenu_wanted()) tmenu_anim_until = now_ms + 600u;
-            } else if (tmenu_wanted() && now_ms < tmenu_anim_until) {
+                tmenu_anim_until = now_ms + 600u;
+            } else if (now_ms < tmenu_anim_until) {
                 sys_dirty = 1;
             }
             new_frame = sys_dirty;
@@ -1171,130 +585,16 @@ int main(int argc, char **argv) {
         } else {
             video_wait_frame_vita(shown_serial, 16000u);
         }
-#else
-        if (new_frame) {
-            if (shown_serial && frame_t > shown_t) { /* measured game frame period */
-                game_period = (game_period * 7 + SDL_clamp(frame_t - shown_t, 8000000u, 34000000u)) / 8;
-            }
-            shown_serial = serial;
-            shown_t = frame_t;
-            frame_t = beat(&frame_beat, frame_t, game_period);
-            main_w = video_copy_frame(top_px, bottom_px, main_px, &main_h, party_px, &party_on, still_px, &still_on, &still_at, ui_px, &ui_on,
-                                      gfxmod_hd_scale() ? &hd : NULL);
-            if (cam_cut || !display_camera_smoothing()) {
-                glide_x = glide_y = (Glide){0};
-            } else {
-                glide_step(&glide_x, cam_dx, frame_t, game_period);
-                glide_step(&glide_y, cam_dy, frame_t, game_period);
-            }
-        }
-        /* Camera smoothing: the view glides between the camera's steps, timed from the beats of the frames' arrival and of
-         * the presents (so every window frame lands at its own position, whatever the refresh rate). */
-        uint64_t now_ns = SDL_GetTicksNS();
-        if (presented_t && now_ns > presented_t) { /* measured present period */
-            present_period = (present_period * 15 + SDL_clamp(now_ns - presented_t, 2000000u, 34000000u)) / 16;
-        }
-        presented_t = now_ns;
-        now_ns = beat(&present_beat, now_ns, present_period);
-        float lag_x = display_camera_smoothing() ? glide_lag(&glide_x, now_ns) : 0;
-        float lag_y = display_camera_smoothing() ? glide_lag(&glide_y, now_ns) : 0;
-        if (sysmenu_is_open() && tmenu_wanted()) {
-            new_frame = 1; /* the layer over the game redrawn (display.c) */
-        } else if (sysmenu_is_open()) {
-            main_w = SCREEN_W, main_h = SCREEN_H;
-            party_on = still_on = ui_on = 0;
-            sysmenu_draw(main_px);
-            memcpy(top_px, main_px, sizeof top_px); /* layouts other than top-only show it too */
-            new_frame = 1;
-        }
-        char save_err[256];
-        if (card_poll_save_error(save_err, sizeof save_err)) display_message(save_err, 4000);
-        display_set_frame_gen(shown_serial);
-        display_frame(screens, party_on ? party_px : NULL, still_on ? still_px : NULL, ui_on ? ui_px : NULL, main_w, main_h, new_frame, lag_x, lag_y,
-                      &still_at, hd.on && !sysmenu_is_open() ? &hd : NULL);
-        presented++;
-#endif
+
         if (log_fps && SDL_GetTicks() >= fps_at) {
             rt_log("fps: window %d, drawn %llu, game %llu", presented, (unsigned long long)(shown_serial - drawn_from),
                    (unsigned long long)(rt_frame_count - game_frames));
-            drawn_from = shown_serial;
-            presented = 0;
-            game_frames = rt_frame_count;
-            fps_at += 1000;
-        }
-        /* Framerate: pace the window's frames (the game runs on its own clock). */
-        uint64_t frame_ns = display_frame_ns();
-#ifdef EGG_VITA
-        if (frame_ns && !display_vita_vsync_active() && !skip_present) {
-            uint64_t t = SDL_GetTicksNS();
-            next_present = next_present + frame_ns > t ? next_present + frame_ns : t;
-            if (next_present > t) sceKernelDelayThread((SceUInt)((next_present - t) / 1000u));
-        }
-#else
-        if (frame_ns) {
-            uint64_t t = SDL_GetTicksNS();
-            next_present = next_present + frame_ns > t ? next_present + frame_ns : t; /* never catch up a backlog */
-            if (display_follows_game() && !ff && !sysmenu_is_open()) {
-                /* The game's 59.83 frames a second against 60 presents drift through each other every 5.8 s: for a
-                 * moment a frame lands right on a present, and frames repeat and skip, which a moving camera shows
-                 * as a stutter (a state load moves that moment, to just after it). So a frame is presented as it
-                 * arrives; the time limit is for when none comes (loading). */
-                uint64_t limit = next_present + frame_ns / 4;
-                int ignore_dx, ignore_dy, ignore_cut;
-                uint64_t ignore_t;
-                while (video_frame_serial(&ignore_dx, &ignore_dy, &ignore_cut, &ignore_t) == shown_serial && t < limit) {
-                    SDL_DelayPrecise(100000);
-                    t = SDL_GetTicksNS();
-                }
-                next_present = t;
-            } else if (next_present > t) {
-                SDL_DelayPrecise(next_present - t);
-            }
-        }
-#endif
-
-        Uint64 now = SDL_GetTicks();
-#ifndef EGG_VITA
-        if (shots && now >= shot_at) {
-            shot_at = SDL_max(shot_at + shot_every, now);
-            save_shot(shots, ++shot_n);
-        }
-#endif
-        if (dump_path && *dump_times && now >= start_ticks + (Uint64)atoi(dump_times)) {
-            char path[1024];
-            snprintf(path, sizeof path, "%s.%d", dump_path, ++dump_n);
-            FILE *f = fopen(path, "wb");
-            if (f) {
-                fwrite(rt_main_ram, 1, RT_MAIN_RAM_SIZE, f);
-                fclose(f);
-                rt_log("main RAM dumped to %s", path);
-            }            const char *comma = strchr(dump_times, ',');
-            dump_times = comma ? comma + 1 : "";
-        }
-        if (watch && now >= watch_at) {
-            watch_at += 2000;
-            CPU *c = rt_cur_cpu;
-            if (c) {
-                char buf[256];
-                int n = 0;
-                for (uint32_t i = c->ret_depth; i > 0 && c->ret_depth - i < 12 && n < (int)sizeof buf - 12; i--) {
-                    n += snprintf(buf + n, sizeof buf - (size_t)n, " %08x", c->ret_stack[i - 1]);
-                }
-                rt_log("watch: frame %llu, depth %u, returns:%s", (unsigned long long)rt_frame_count, c->ret_depth, buf);
-                rt_threads_log();
-                rt_log("watch: IME=%x IE=%08x IF=%08x DISPSTAT=%04x irqcheck=%08x irqqueue=%08x", io_get32(0x208),
-                       io_get32(0x210), irq_if(), io_get16(0x004), rt_r32(rt_dtcm_base + 0x3FF8u), rt_r32(0x027e0060u));
-                rt_log("watch: DISPCNT A=%08x B=%08x POWCNT1=%04x VRAMCNT=%08x %08x %04x MASTER_BRIGHT A=%04x B=%04x",
-                       io_get32(0x000), io_get32(0x1000), io_get16(0x304), io_get32(0x240), io_get32(0x244),
-                       io_get16(0x248), io_get16(0x06C), io_get16(0x106C));
-            }
+            drawn_from = shown_serial, presented = 0, game_frames = rt_frame_count, fps_at += 1000;
         }
     }
-    /* SDL_Quit frees what the game thread uses (the audio stream, ...): stop it first. If it does not stop
-     * (code that never polls), the end of the process cleans up instead. */
-    if (!SDL_GetAtomicInt(&game_finished)) resume_on_leave(); /* where the player was, for the next start */
-    rt_state_wait_written(3000); /* a save state being written is finished first */
-#ifdef EGG_VITA
+
+    if (!SDL_GetAtomicInt(&game_finished)) resume_on_leave();
+    rt_state_wait_written(3000);
     int stopped = SDL_GetAtomicInt(&game_finished) || rt_stop_game(1000);
     card_flush_now();
     spu_shutdown();
@@ -1304,9 +604,5 @@ int main(int argc, char **argv) {
     vita_prof_flush();
     if (stopped) SDL_Quit();
     sceKernelExitProcess(0);
-#else
-    vita_prof_flush();
-    if (SDL_GetAtomicInt(&game_finished) || rt_stop_game(1000)) SDL_Quit();
-#endif
     return 0;
 }

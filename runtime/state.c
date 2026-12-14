@@ -16,18 +16,14 @@
 
 #include <SDL3/SDL.h>
 
-#include "cheevos.h"
 #include "dispatch.h"
 #include <stdlib.h>
 #include <string.h>
-#ifdef EGG_VITA
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include "vita_prof.h"
-#endif
 
 #include "movie.h"
-#include "local_achievements.h"
 #include "rt.h"
 #include "single_screen.h"
 #include "widescreen.h"
@@ -407,6 +403,4 @@ void rt_state_apply_requested(void) {
     refresh_rom_tables();
     rt_dispatch_invalidate();
     rt_log("state: loaded %s (frame %llu)", rt_state_load_path, (unsigned long long)rt_frame_count);
-    cheevos_reset();
-    la_state_loaded();
 }

@@ -14,7 +14,6 @@
 
 #include "dispatch.h"
 #include "display.h"
-#include "gfx_mod.h"
 #include "gx.h"
 #include "rt.h"
 #include "single_screen.h"
@@ -3483,12 +3482,6 @@ static void steam_line_ref(Engine *e, int y, uint32_t dispcnt, uint16_t bgline[4
             if (code & SE_PICTURE) {
                 uint8_t idx = se_picture(code)[py * 8 + px];
                 if (idx) line[x] = pal16(e, e->pal + idx * 2u) | OPAQUE;
-                const SeSource *hs = idx && lhd ? se_picture_hd(code) : NULL; /* the HD art of the tile it came from */
-                if (hs && hs[py * 8 + px].tile) {
-                    hs += py * 8 + px;
-                    lhd->src[x] = hd_src(hs->tile, hs->x, hs->y, hs->flips & 1, hs->flips & 2);
-                    lhd->pal[x] = (uint8_t)(hs->pal | e->id << 4);
-                }
                 continue;
             }
             uint32_t ent = (uint32_t)code & 0xFFFF, tile = ent & 0x3FF, pal = ent >> 12;
@@ -3562,12 +3555,6 @@ static PPU_NOINLINE void steam_line(Engine *e, int y, uint32_t dispcnt, uint16_t
             if (code & SE_PICTURE) {
                 uint8_t idx = se_picture(code)[py * 8 + px];
                 if (idx) line[x] = pal16(e, e->pal + idx * 2u) | OPAQUE;
-                const SeSource *hs = idx && lhd ? se_picture_hd(code) : NULL; /* the HD art of the tile it came from */
-                if (hs && hs[py * 8 + px].tile) {
-                    hs += py * 8 + px;
-                    lhd->src[x] = hd_src(hs->tile, hs->x, hs->y, hs->flips & 1, hs->flips & 2);
-                    lhd->pal[x] = (uint8_t)(hs->pal | e->id << 4);
-                }
                 continue;
             }
             uint32_t ent = (uint32_t)code & 0xFFFF, tile = ent & 0x3FF, pal = ent >> 12;
