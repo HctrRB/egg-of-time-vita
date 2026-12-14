@@ -1,0 +1,92 @@
+/* Single screen mode (single_screen.c): the game laid out for one screen. */
+#pragma once
+
+#include <stdint.h>
+
+#include "rt.h"
+
+/* Build option (CMake EGG_SINGLE_SCREEN, default ON). Off keeps the DS's two-screen presentation and
+ * defaults, for ports to devices with two screens. */
+#ifndef EGG_SINGLE_SCREEN
+#define EGG_SINGLE_SCREEN 1
+#endif
+
+/* Any thread: single screen mode is on: the build option, unless turned off at run time (the second screen
+ * window shows both DS screens as they are). Off, the scenes are still told apart for the System Settings
+ * menu, but the main screen is the top screen and the keys reach the game unchanged. */
+int ss_enabled(void);
+/* Game thread: the keys besides START that stop a movie now (B in the Theater on one screen). */
+uint32_t ss_movie_skip_keys(void);
+void ss_set_enabled(int on);
+/* Any thread: the one-screen layouts apply: single screen mode on, with the main screen shown alone
+ * (display_main_only). */
+int ss_main_alone(void);
+/* Any thread: Game Mode is held at Classic (its one-screen battle interface) and its row left out: the main screen
+ * shown alone, except on Android, where the row is shown and Game Mode is the player's (the one-screen DS-mode
+ * battle interface). With both screens shown, the game's Game Mode is the player's. */
+int ss_classic_only(void);
+
+/* Game thread only. */
+uint32_t ss_game_keys(uint32_t keys); /* keys as the game reads them */
+int ss_in_field(void);                /* the field (towns, maps) is running: widescreen applies */
+int ss_in_warp(void);                 /* the warp through a time gate is running (widescreen, stretched sprites) */
+int ss_in_overworld(void);            /* the world map is running (widescreen) */
+int ss_in_epoch_ride(void);           /* the Epoch's cockpit over the lava (widescreen, dashboard widened) */
+int ss_in_race(void);                 /* the race against Johnny is running (widescreen, sky layers repeated) */
+int ss_play_started(void);            /* the player has left the logos and title screen since the game last showed them */
+/* Columns the bottom screen's sprites starting above row *rows move left in a second picture for the main
+ * screen (the age selector; 0: none). */
+int ss_bottom_shift(int *rows);
+/* Any thread: whether the System Settings menu (system_menu.c) may open now, and from where: the game's
+ * Game Settings screen, the field paused, or the title screen's menu (New Game...). */
+enum { SS_MENU_NONE, SS_MENU_GAME_SETTINGS, SS_MENU_PAUSE, SS_MENU_TITLE };
+int ss_menu_place(void);
+/* SELECT opens the runtime's System Settings now (a settings scene, main screen alone). Game thread. */
+int ss_select_opens_menu(void);
+/* The game drew the SELECT button's label as "System settings" (patches.c): no label painted over it. */
+void ss_set_select_drawn(int drawn);
+void ss_state(RtStateIO *s); /* save states: whether the game drew it (optional, after ws_state) */
+/* Any thread: the virtual pad (vpad.c) belongs on screen now: the main screen shown alone, in play where the DS takes
+ * no touch (the field and world map, the warp, the race, the Epoch's ride) and in their Classic-mode battles (a DS-mode
+ * battle is played by touch). Set as each frame is composed. */
+int ss_pad_wanted(void);
+/* A DS-mode battle shown on one screen: its menu, on the hidden bottom screen, is laid out over the picture
+ * (battle_ui.c, drawn by display.c). Set by ss_compose. */
+int ss_battle_ui_wanted(void);
+/* Such a battle won: its results ("Earned 6 EXP."), with no menu left and no pad; a tap anywhere is the A button
+ * (main.c), to hurry the messages. Set by ss_compose. */
+int ss_battle_results(void);
+/* The Minimap setting (display.c) shows this rectangle of the bottom screen: the field's and the world map's
+ * map panel. Any thread: the rows at the top of the main screen the map may cover now (0: it is not shown). */
+enum { SS_MAP_X = 26, SS_MAP_Y = 26, SS_MAP_W = 204, SS_MAP_H = 140 };
+int ss_minimap_rows(void);
+const char *ss_vita_scene(void);
+/* Builds the main screen from both screens of a finished frame (each 256x192 ABGR8888) and the top screen
+ * with its widescreen margins (wide_w columns), and the bottom screen with sprites moved and the same margins
+ * (ss_bottom_shift; NULL when not drawn) with which of its pixels are sprites; returns the main screen's width
+ * (256, or wide_w in the field and the age selector). *from: the picture main is a copy of (SS_FROM_*; texts the
+ * runtime draws over it aside), SS_FROM_NONE when it is put together from both. It also draws on the bottom screen:
+ * SELECT's label in Game Settings and the field menu's Settings page. origin (SCREEN_W x SCREEN_H, or NULL): where each
+ * pixel of a main screen put together from both was taken from: an index into top, SCREEN_W * SCREEN_H plus one into
+ * bottom, or -1 (HD sources follow it); under (the same size): for a letter's pixel moved alone, the colour it was put
+ * over (0: none), shown by its HD art's clear texels. */
+enum { SS_FROM_NONE, SS_FROM_TOP, SS_FROM_BOTTOM, SS_FROM_WIDE };
+/* Taps on the main screen the runtime answers itself, before a tap is traced back to the bottom screen (video.c):
+ * SS_TAP_MENU opens System Settings (the runtime's SELECT buttons, and the game's SELECT button relabelled, whose
+ * own touch would be "Defaults"); SS_TAP_TOUCH touches the bottom screen at (bx, by) (the title's "Press any
+ * button": the DS's "Touch to Start" is on the bottom screen, not shown). Rectangles in main screen pixels. */
+/* SS_TAP_KEYS holds the keys in bx while touched (the age selector's arrows, Warp and B); SS_TAP_DRAG reports the
+ * finger (bx, by: the main screen point), a drag turning the age selector's ring (main.c: one Up or Down per step). */
+/* SS_TAP_LIST: a shop's list (bx, by) the bottom screen's point (the main screen's, by rows lower); main.c scrolls
+ * it under the finger (shop_list.c), or on a tap touches or chooses the item. */
+enum { SS_TAP_NONE, SS_TAP_TOUCH, SS_TAP_MENU, SS_TAP_KEYS, SS_TAP_DRAG, SS_TAP_LIST };
+typedef struct SsTap { short x0, y0, x1, y1, action, bx, by; } SsTap;
+typedef struct SsTaps { int n; SsTap tap[8]; } SsTaps;
+int ss_compose(uint32_t *main, uint32_t *top, uint32_t *bottom, const uint32_t *wide, int wide_w, int wide_h,
+               const uint32_t *bottom_shifted, const uint8_t *shifted_sprite, int *from, int32_t *origin, uint32_t *under,
+               SsTaps *taps);
+#ifdef EGG_VITA
+int ss_compose_vita(uint16_t *main, const uint16_t *top, const uint16_t *bottom, const uint16_t *wide, int wide_stride,
+                    int wide_w, int wide_h, const uint16_t *bottom_shifted, int shifted_stride,
+                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out);
+#endif

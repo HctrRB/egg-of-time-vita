@@ -1,0 +1,118 @@
+# Game functions replaced by runtime C implementations (Chrono Trigger DS).
+# Format: <module> <address> <C function> [wrap] [jp=<address>]. Calls and the dispatch table use the runtime
+# function instead. The recompiler emits no code for these, except with `wrap`: then the game function is still
+# recompiled under its usual name (f_<module>_<address>) and the runtime function calls it. The address is the USA
+# and European one; jp= is the Japanese one where it differs.
+
+# Verified NitroSDK MI_* memory/decompression routines (identical addresses across YQUE/YQUP/YQUJ).
+main 02009794 hle_mi_cpu_clear16
+main 020097ac hle_mi_cpu_copy16
+main 020097c8 hle_mi_cpu_clear32
+main 020097dc hle_mi_cpu_copy32
+main 020097f4 hle_mi_cpu_clear32
+main 02009840 hle_mi_cpu_copy32
+main 02009894 hle_mi_cpu_fill8
+main 02009928 hle_mi_cpu_copy8
+main 02009a60 hle_mi_uncompress_lz8
+main 02009b40 hle_mi_uncompress_lz16
+
+# NitroSDK thread context switching: register-file save/restore that has no C equivalent.
+# Replaced by coroutine switches (runtime/thread.c).
+main 020078d8 rt_os_save_context
+main 02007924 rt_os_load_context
+itcm 01ff8058 rt_os_irq_thread_switch
+
+# C++ operator new failure (throws std::bad_alloc; the game then halts). Reported as a fatal error with
+# the requested size, which operator new keeps in r6.
+main 02023cb0 rt_bad_alloc
+
+# New Game settings defaults: in single screen mode, Game Mode starts as Classic instead of DS
+# (runtime/patches.c).
+ov007 0212a3f0 rt_ct_settings_defaults wrap jp=0212a2c8
+
+# A defeated enemy's EXP and TP added to the battle's rewards: multiplied by the EXP and TP multiplier cheats
+# (runtime/cheats.c).
+ov000 021111f4 rt_ct_battle_rewards wrap jp=02111214
+
+# Front end (the save check, logos, intro movie and title in turn), its intro movie and the scenes' result
+# (the next state): Skip intro logos / Skip intro movie
+# (runtime/patches.c).
+main 0204bfcc rt_ct_front_end wrap jp=0204bffc
+main 0204c668 rt_ct_intro wrap jp=0204c698
+ov007 02121704 rt_ct_scene_result wrap
+
+# Title idle timeout (30 s to the intro movie): held off while System Settings is open (runtime/patches.c).
+ov007 02127618 rt_ct_title_idle wrap jp=021274f0
+
+# Field object visibility test (characters are drawn while their tile is within 4 tiles of the 4:3 view): in
+# widescreen, widened by the margins for the call (runtime/widescreen.c).
+ov004 02130dbc rt_ws_object_visible wrap
+
+# Zoom out: a sprite's Y needs more than its 8 bits, and the UI's sprites stay at the original scale: what the
+# sprite renderer knows of each is kept in its attributes when it is entered (runtime/widescreen.c).
+main 02019fd4 rt_ws_draw_cell wrap
+main 02048098 rt_ws_enter_oam wrap jp=020480c8
+
+# Battle numbers ("Miss!", damage): UI objects placed at an actor's place in screen coordinates, which go with the
+# view's shift at a room's ends: placing a scene's UI object, and drawing one of its entries (runtime/widescreen.c).
+main 0203cf4c rt_ws_place_ui wrap jp=0203cf7c
+main 020345dc rt_ws_draw_ui_entry wrap jp=020345e8
+
+# A battle effect's sprite object, shown while its Y is within the DS screen and 64 rows above: in widescreen, shown
+# within the view's reach too (runtime/widescreen.c).
+ov000 0210efe4 rt_ws_effect_sprite wrap jp=0210f004
+
+# A battle effect's window table, blanked under the battle menu: kept as built, for the lines beyond the DS screen
+# in widescreen (runtime/widescreen.c).
+ov000 0210da58 rt_ws_window_blank wrap jp=0210da78
+
+# World map sprites (drawn while their screen X is within -15..255 of the 4:3 view) and objects (on screen while
+# within -16..271; the birds go away outside): in widescreen, the SNES-style compare those tests use is widened by
+# the margins at those calls, and the converted X of the right margin's pieces
+# put back from the negative 9-bit encoding (runtime/widescreen.c).
+main 020305ac rt_ws_snes_cmp jp=020305b8
+ov002 0211cc20 rt_ws_world_sprite wrap jp=0211cc40
+
+# World map clouds (BG0): each frame their scroll steps on the game's own counter, a pixel every 4th (X) and 8th
+# (Y); the counter is kept for camera smoothing to draw them between their whole pixels (runtime/widescreen.c).
+ov002 0210b85c rt_ws_world_clouds wrap jp=0210b87c
+
+# World map diagonal walking: both axes' steps when two directions are held, a blocked diagonal tested again along
+# each axis alone (runtime/widescreen.c).
+ov005 02124008 rt_ws_world_walk wrap jp=02124008
+ov005 02123c44 rt_ws_world_blocked wrap jp=02123c44
+
+# Cutscene players (r0 = the movie's path): an MP4 in mods/cutscenes plays instead while Mods is on
+# (runtime/movie.c). 0x02198da0 is the variant that also draws on the bottom screen.
+ov017 02198d20 rt_movie_play wrap
+ov017 02198da0 rt_movie_play_scene wrap
+# The Theater's movies played by the game: B or START end them on one screen (runtime/movie.c).
+ov017 0219a8a8 rt_movie_theater_frame wrap
+
+# Message font glyphs drawn into text tile buffers, and their advance widths: with a font mod (HD .png, .ttf / .otf
+# in mods/graphics/fonts), drawn from it and kept for HD art (runtime/gfx_font.c).
+main 0203d518 rt_font_draw_glyph wrap jp=0203d548
+main 0203d4fc rt_font_advance wrap jp=0203d52c
+
+# The SELECT button labelled System settings where it opens the runtime menu (runtime/patches.c).
+main 020380b8 rt_ct_text_step wrap jp=020380d8
+
+# A shop's input, each frame: an item tapped in the one-screen list (runtime/shop_list.c) is made the chosen one
+# first, the game's rows and item panel drawn for it by the game's own routines.
+ov012 0212877c rt_ct_shop_input wrap
+
+# The Extras' Theater, each frame: a movie tapped in the one-screen list (runtime/extras_list.c) is made the chosen
+# one first, the game's rows drawn for it by the game's own routine.
+ov009 02125bc8 rt_ct_theater_input wrap
+# The Art Gallery, likewise.
+ov009 02127c20 rt_ct_gallery_input wrap
+# The Music Box, likewise.
+ov009 02129d34 rt_ct_music_input wrap
+# The Dojo, likewise.
+ov009 0212cc70 rt_ct_dojo_input wrap
+# The Dojo: its move's sound held until its frame is done (a new tech shown stops every sound effect).
+main 020445f0 rt_ct_menu_sound wrap
+ov009 02130c7c rt_ct_items_input wrap
+ov009 02135124 rt_ct_endings_input wrap
+ov009 0213577c rt_ct_ending_tab
+ov009 021395dc rt_ct_atlas_input wrap

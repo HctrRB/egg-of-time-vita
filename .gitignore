@@ -1,0 +1,54 @@
+# Game data and anything derived from it: never commit (see README).
+/rom/
+/extract/
+/asm/
+/ghidra/
+/build/
+/objdiff.json
+*.nds
+*.sav
+*.state
+**/mods/graphics/dump/
+
+# Third-party tools downloaded locally
+/tools/dsd/
+
+# Local / generated
+__pycache__/
+*.pyc
+eggoftime.ini
+eggoftime.log
+eggoftime_perf.log
+/build-android-*/
+/extract-*/
+/build-*/
+/dist-vita/
+*.vpk
+*.self
+*.velf
+*.elf
+*.map
+*.su
+*.psp2dmp
+*.sav.bak
+*.sav.tmp
+eboot.bin
+resources.bin
+egg_env.txt
+/logs/
+/LiveArea Referencia/
+
+# Brainstorming mockups, AI context/handoff files, and planning docs (never push to GitHub)
+.superpowers/
+/docs/superpowers/
+/docs/*-prompt.md
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+MEMORY.md
+memory.yaml
+handoff.yaml
+PLAN*.md
+Plan*.md
+plan*.md
+Prompt*.txt

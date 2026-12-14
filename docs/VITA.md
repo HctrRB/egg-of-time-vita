@@ -1,0 +1,285 @@
+# PlayStation Vita Port — Architecture, Build & Reference Guide
+
+This document covers the technical architecture, cross-compilation workflow, runtime configuration, profiling,
+debugging, and third-party references for the **PlayStation Vita** port of **Egg of Time** (based on
+[power-pudu/egg-of-time](https://github.com/power-pudu/egg-of-time)).
+
+---
+
+## 1. Target Hardware & Packaging
+
+| Property | Value |
+|---|---|
+| Target SoC / GPU | PlayStation Vita — ARMv7 Cortex-A9 (3 user cores, NEON) + PowerVR SGX543MP4+ (TBDR) |
+| Native Display | `960x544` (`A8B8G8R8` triple-buffered display surfaces) |
+| Title ID / Version | `EGGT00001` / `01.00` |
+| Extended Memory | `VITA_MKSFOEX_FLAGS="-d ATTRIBUTE2=12"` |
+| Clock Requests (`vita_prof.c`) | ARM `444 MHz`, Bus `222 MHz`, GPU `222 MHz`, GPU Xbar `166 MHz` |
+| Verified ROM | *Chrono Trigger (Europe) (En,Fr)* (`YQUP`, `134,217,728` bytes, SHA-1 `a6c69d789a6f2e31b27fba950423bea3c2f30a37`) |
+| Desktop Compatibility | `build-pc`, 64 KiB `.sav` format, and `.state` serialization preserved |
+
+> [!CAUTION]
+> On PlayStation Vita, the recompiled game code (`egg_vita_game`) is statically linked into `eggoftime.self` inside
+> `eggoftime.vpk`. **Never distribute compiled `.vpk`, `.self`, `.elf`, extracted ROM files, or Steam `resources.bin`
+> archives.** Players must compile their own `.vpk` from their own legally dumped ROM.
+
+---
+
+## 2. Architecture Overview
+
+### 2.1 Build System & Runtime Exclusion (`CMakeLists.txt`, `runtime/vita_stubs.h`)
+
+- Target-based CMake splits runtime files into `RUNTIME_SOURCES_CORE` (shared across platforms) and
+  `RUNTIME_SOURCES_DESKTOP` (excluded on Vita: `android_files.c`, `gfx_dump.c`, `gfx_mod.c`,
+  `local_achievements.c`, `sampler.c`, `second_display.c`, `shader.c`, `shader_glsl.c`, `sound_dump.c`,
+  `steam_music.c`, `steam_presence.c`), with zero-cost inline stubs in `runtime/vita_stubs.h`.
+- Vita forces `EGG_MEDIA=OFF`, `EGG_RETROACHIEVEMENTS=OFF`, and `EGG_SINGLE_SCREEN=ON`.
+- `SDL3` (pinned v3.4.18 via `FetchContent`) is compiled statically with `SDL_VIDEO=OFF`, `SDL_RENDER=OFF`,
+  `SDL_GPU=OFF`, `SDL_DIALOG=OFF`, `SDL_CAMERA=OFF`, `SDL_SENSOR=OFF`, and `SDL_HAPTIC=OFF`, keeping only Audio,
+  Joystick, and Events.
+- Strict compiler warnings are encapsulated in the `egg_warnings` `INTERFACE` target
+  (`-Wall -Wextra -Wformat=2 -Wno-unused-parameter -fwrapv`) applied `PRIVATE` to `eggoftime` without polluting
+  `SDL3` or generated game code.
+- Base Vita flags: `-O2 -g -DNDEBUG -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -ffunction-sections -fdata-sections -fno-strict-aliasing`, linked with `-Wl,--gc-sections` and `-Wl,-Map,<build>/eggoftime.map`.
+- Hot runtime translation units compiled with `-O3 -ftree-vectorize -DNDEBUG`: `runtime/video.c`, `runtime/spu.c`,
+  `runtime/vita_gxm.c`, and `runtime/hle_nitro.c`.
+- SCE stub libraries linked `PRIVATE` after `SDL3::SDL3`: `SceGxm_stub`, `SceDisplay_stub`,
+  `SceKernelDmacMgr_stub`, `ScePower_stub`, `SceCommonDialog_stub`, `SceCtrl_stub`, `SceTouch_stub`,
+  `SceAudio_stub`, `SceAudioIn_stub`, and `m`.
+
+### 2.2 Memory Budget, NitroROM Pager & Storage (`main.c`, `boot.c`, `card.c`, `state.c`, `thread.c`)
+
+- **Heap & Stacks:** `_newlib_heap_size_user` is `96 MiB`; `sceUserMainThreadStackSize` is `2 MiB`; `arm9` defaults
+  to an `8 MiB` OS stack (overridable via `EGG_VITA_ARM9_STACK_KB`, clamped to `256`–`32768` KiB).
+- **Coroutine Stack Arena:** `runtime/thread.c` places its `6 MiB` coroutine arena inside `arm9`'s OS stack so
+  `SceThreadmgr` stack-bounds validation succeeds, guarded by 64-byte `0xDEADC0DEu` head/tail canaries verified on
+  deallocation, pre-resume, and post-resume.
+- **16 MiB Clock-Paged NitroROM Cache:** Instead of mapping the full 128 MiB ROM into RAM, Vita allocates a 16 MiB
+  `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` cache (`256` pages x `64 KiB`, ~2 MiB initial preload) backed by an open file
+  descriptor protected by a `SceKernelLwMutexWork` (`SCE_KERNEL_ATTR_THREAD_FIFO`). Direct `rt_rom.data` accesses
+  under `EGG_VITA` go through `rt_rom_read()` / `rt_rom_pin_64k()`.
+- **Save Coalescing & State Buffers:**
+  - `runtime/card.c` coalesces SPI flash page writes with a 350 ms debounce in `card_tick()` and forces synchronous
+    flushes via `card_flush_now()` before save states, reboot, and clean exit (`vita_exit_clean()`), eliminating
+    multi-second storage stalls.
+  - `runtime/state.c` allocates a temporary `16 MiB` `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` block (`egg_state_tmp`) and
+    frees it immediately after serialization; background writes are pinned to Core 2 at priority 140.
+  - Periodic `resume.c` auto-snapshots are disabled on Vita.
+- **Clean Shutdown:** `vita_exit_clean()` stops the game thread, flushes pending SPI saves, shuts down SPU, video,
+  `SceGxm`, ROM file handles, profiler logs, and SDL3 before calling `sceKernelExitProcess()`.
+
+### 2.3 Recompiler Optimizations & NitroSDK HLE (`recomp.h`, `tools/recomp/`, `runtime/hle_nitro.c`)
+
+- `runtime/recomp.h` inlines `RT_IS_ITCM` (`0x01FF8000`, 32 KiB) into `rt_r*`/`rt_w*` fast-paths, marks
+  `rt_ret_push`/`rt_ret_pop` `always_inline` (omitting overflow checks under `NDEBUG`), and provides a `RT_CALL_LEAF`
+  fast-path.
+- `tools/recomp/translate.py` performs backward per-basic-block Dead-Flag Elimination (`live_flags` N/Z/C/V) and
+  marks generated function resume checks with `__builtin_expect(resume != 0, 0)`.
+- `runtime/hle_nitro.c` + `tools/recomp/overrides.txt` provide 10 verified NitroSDK `MI_*` / LZ77 HLE routines
+  that fast-path contiguous host RAM and 16 KiB VRAM spans (updating dirty masks and dispatch invalidation) with
+  exact `rt_r*`/`rt_w*` fallbacks for MMIO or cross-region accesses:
+
+| ARM9 Address (`main`) | HLE Handler (`runtime/hle_nitro.c`) |
+|---|---|
+| `0x02009794` | `hle_mi_cpu_clear16` |
+| `0x020097ac` | `hle_mi_cpu_copy16` |
+| `0x020097c8` | `hle_mi_cpu_clear32` |
+| `0x020097dc` | `hle_mi_cpu_copy32` |
+| `0x020097f4` | `hle_mi_cpu_clear32` |
+| `0x02009840` | `hle_mi_cpu_copy32` |
+| `0x02009894` | `hle_mi_cpu_fill8` |
+| `0x02009928` | `hle_mi_cpu_copy8` |
+| `0x02009a60` | `hle_mi_uncompress_lz8` |
+| `0x02009b40` | `hle_mi_uncompress_lz16` |
+
+### 2.4 16-bit NEON Video Pipeline & 3-Core SMP Scheduler (`video.c`, `single_screen.c`, `sched.c`, `spu.c`)
+
+- **16-bit Pixel Pipeline:** Internal Vita buffers use `uint16_t` `U1U5U5U5_ABGR` (`BGR555 | 0x8000u`), avoiding
+  32-bit `ABGR8888` expansion copies and the `rgb555_to_abgr[32768]` LUT.
+- **ARM NEON Rasterization:** `mix_strip` segments scanlines by horizontal invariant spans (`WIN0`/`WIN1`/room clip/
+  margins) and composites 8 pixels per iteration with `uint16x8_t` (`vld1`/`vbsl`/`vst1`), paired with per-frame
+  `oam_rows`, conditional `bgline` clearing, and 16-bit `compose_title_px16`/`compose_menu_px16`.
+- **3-Core Thread Affinity Layout:**
+
+| Core (Affinity Mask) | Threads & Priorities | Responsibility |
+|---|---|---|
+| Core 0 (`0x10000`) | `arm9` (prio 76) | Recompiled game logic, per-line PPU register capture, 4 KiB VRAM dirty pages, `rt_halt()` idle sleep |
+| Core 1 (`0x20000`) | `egg_ppu_w0` (prio 76) | 16-row atomic band PPU rasterization + single-screen composition |
+| Core 2 (`0x40000`) | `spu` worker (prio 64), `main` (prio 68), `poll_ticker` (prio 72), `egg_ppu_w1` (prio 88), state writer (prio 140), optional `vita_log_writer` | Audio mixing (512-frame hint, atomic 16-channel snapshots), `SceGxm` presentation, input/touch polling, secondary PPU bands, async I/O |
+
+- Double-buffered `PpuFrameSnap[2]` decouples Core 0 from PPU workers; completed frames are published lock-free into
+  triple-buffered `VideoPub[3]` synchronized via `sceKernelSetEventFlag`/`sceKernelWaitEventFlag`.
+
+### 2.5 Direct `SceGxm` Presenter & Native Touch (`runtime/vita_gxm.c`, `display.c`, `main.c`)
+
+- **Static CDRAM Budget (~9.25 MiB):** `3 x 2 MiB` `960x544` `A8B8G8R8` display buffers + `~3.25 MiB` streaming
+  `U1U5U5U5_ABGR` 8 px-aligned `LINEAR` triple-buffers and overlay/minimap textures; `parameterBufferSize` set to
+  `2 MiB`, `SceGxmDepthStencilSurface` disabled (`0 B`), and `3 x 64 KiB` uncached vertex rings.
+- **TBDR Optimizations:** Direct write-combined CPU uploads to CDRAM (with unrolled 32 px NEON path when SNES gamma
+  color correction is active), opaque primary quad with `blend_info_none` for PowerVR Hidden Surface Removal (HSR),
+  black border quads instead of full-screen clear, tight non-zero bounding box UI overlay quad, and cached
+  `minimap_cutout()`.
+- **Display Filters:** `Pixel` (default on Vita), 2-pass `Sharp` (lazy `2 MiB` offscreen render target), and
+  `Smooth` (Bilinear).
+- **Precompiled Shaders:** Uses precompiled `.gxp` shader bytecode from SDL3
+  (`src/render/vitagxm/SDL_render_vita_gxm_shaders.h`, zlib License — see [LICENSE.md](../LICENSE.md)).
+- **Front Touchscreen:** Direct `<psp2/touch.h>` polling (`sceTouchPeek > 0`) mapped natively to `960x544`, enabling
+  touch across composed single-screen game menus (`VideoPub.origin[]`), touch System Settings (`tmenu_wanted() == 1`,
+  simultaneous physical button + touch control), and selectable DS/Touch battle UI (`ss_classic_only() == 0`), while
+  keeping the phone virtual pad (`vpad_enabled() == 0`) disabled.
+
+### 2.6 Multilingual UI, Steam Text & LiveArea Assets
+
+- **System Settings UI:** Supports `Auto` plus all 9 UI languages (*System Settings > Menu language*) with expanded
+  built-in European bitmap glyphs (`runtime/ui_font.c`, `runtime/gfx_font.c`).
+- **Optional Steam In-Game Text:** `runtime/steam_edges.c` probes for a user-supplied `resources.bin` in this order:
+  1. `ux0:data/eggoftime/resources.bin`
+  2. `ux0:data/eggoftime/steam/resources.bin`
+  3. `ux0:data/eggoftime/Steam/resources.bin`
+  4. `app0:resources.bin` (only present if you pass `-DEGG_VITA_STEAM_RESOURCES=<file>` during a personal build)
+
+  CJK Steam languages (`ja`, `ko`, `zh-Hans`, `zh-Hant`) additionally look for
+  `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` (and Latin fallback fonts under `ux0:data/eggoftime/fonts/`).
+- **LiveArea Packaging (`res/vita/sce_sys/`):** Standard `libpng` indexed PNG8 assets (`bit_depth=8`, `color_type=3`,
+  non-interlaced, `IHDR`/`PLTE`/`IDAT`/`IEND` only): `icon0.png` (`128x128`), `pic0.png` (`960x544`),
+  `livearea/contents/bg0.png` (`840x500`, < 128 KiB), `livearea/contents/startup.png` (`280x158`), and
+  `livearea/contents/template.xml` (`style="a1"`, `content-rev="2"`).
+
+---
+
+## 3. Cross-Compiling for PlayStation Vita
+
+### Prerequisites
+
+- **[VitaSDK](https://vitasdk.org/)** installed with `VITASDK` set in your environment (`arm-vita-eabi-gcc`,
+  `vita-mksfoex`, `vita-pack-vpk`, `vita-parse-core`).
+- **CMake 3.25+** and **Ninja**.
+- **Python 3** with **Capstone** (`pip install capstone`).
+- **[ds-decomp (`dsd`) v0.12.1](https://github.com/AetiasHax/ds-decomp/releases)** in `tools/dsd/` or on `PATH`.
+- Your own unmodified *Chrono Trigger* (Nintendo DS) ROM dump.
+
+### Build Steps
+
+1. **Extract your ROM** (never commit the extracted directory):
+
+   ```sh
+   dsd rom extract --rom path/to/CT.nds --output-path extract-eu
+   ```
+
+2. **Configure with the VitaSDK toolchain** (PowerShell / Bash):
+
+   ```sh
+   cmake -S . -B build-vita -G Ninja \
+     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+     -DEGG_EXTRACT=extract-eu
+   ```
+
+   Optional CMake cache flags:
+   - `-DEGG_VITA_STACK_USAGE=ON` — emits GCC `.su` stack-usage reports for static frame auditing.
+   - `-DEGG_VITA_STEAM_RESOURCES=path/to/trimmed/resources.bin` — bundles your own trimmed `resources.bin` (created
+     with `tools/pack_steam_langs.py`) into `app0:resources.bin` for personal use only. Never distribute the resulting
+     VPK.
+
+3. **Build the VPK:**
+
+   ```sh
+   cmake --build build-vita
+   ```
+
+4. **Outputs in `build-vita/`:**
+   - `eggoftime.vpk` — installable PlayStation Vita package (`EGGT00001`).
+   - `eggoftime.self` — signed/packaged Vita executable.
+   - `eggoftime.elf` — unstripped ELF with DWARF debug symbols (`-g`); keep this locally to symbolize crash dumps.
+   - `eggoftime.map` — linker symbol map.
+
+### Generating a Trimmed Steam `resources.bin` (Optional)
+
+If you own *Chrono Trigger* on Steam, `tools/pack_steam_langs.py` extracts only `Localize/*/msg/` text entries (~2.7
+MiB, 774 files across all 9 languages) and verifies round-trip decompression:
+
+```sh
+python3 tools/pack_steam_langs.py "<Steam>/steamapps/common/Chrono Trigger/resources.bin" resources.bin
+```
+
+Copy `resources.bin` to `ux0:data/eggoftime/resources.bin` on your Vita.
+
+---
+
+## 4. Deployment, Profiling & Debugging on Hardware
+
+### Runtime Switches (`ux0:data/eggoftime/egg_env.txt`)
+
+On PlayStation Vita, environment variables can be passed via `KEY=VALUE` lines in `ux0:data/eggoftime/egg_env.txt`:
+
+| Variable | Values | Effect |
+|---|---|---|
+| `EGG_VITA_PROFILE` | `0` (default) / `1` | Enables async performance logging to `ux0:data/eggoftime/eggoftime_perf.log` |
+| `EGG_VITA_DIAG` | `0` (default) / `1` | Runs the Vita display diagnostic test screen on startup |
+| `EGG_VITA_ARM9_STACK_KB` | `256`–`32768` (default `8192`) | Overrides `arm9` thread stack size in KiB |
+
+Example `egg_env.txt` for hardware profiling:
+
+```ini
+EGG_VITA_DIAG=0
+EGG_VITA_PROFILE=1
+```
+
+### Logs & Crash Dumps
+
+- **General runtime log:** `ux0:data/eggoftime/eggoftime.log` (overwritten on each launch; records clock
+  frequencies, free USER/CDRAM/PHYCONT memory checkpoints, and boot milestones).
+- **Performance telemetry:** `ux0:data/eggoftime/eggoftime_perf.log` (when `EGG_VITA_PROFILE=1`).
+- **Crash analysis:** Copy any `ux0:data/psp2core-*.psp2dmp` file from the Vita and decode it against the exact
+  matching `eggoftime.elf` from your build:
+
+  ```sh
+  vita-parse-core psp2core-*.psp2dmp build-vita/eggoftime.elf
+  ```
+
+- **Updating LiveArea assets cleanly:** When reinstalling a VPK with updated `sce_sys/` LiveArea images, remove the
+  previous `EGGT00001` bubble first so Vita OS refreshes `ur0:appmeta/EGGT00001/`.
+
+---
+
+## 5. Desktop Verification Tests
+
+Desktop builds include targeted unit tests (`EXCLUDE_FROM_ALL`) in `CMakeLists.txt` covering shared subsystems and
+Vita port invariants (geometry, atomic save behavior, profiler histograms, strips, resume logic, and touch menus):
+
+```sh
+cmake --build build-pc --target strips_test vita_port_test resume_test touch_menu_test
+```
+
+---
+
+## 6. Known Issues & Pending Work (PS Vita)
+
+- **Extras (`ov009`) temporarily disabled on Vita:** Selecting **Extras** on the Title screen is intercepted in
+  `runtime/patches.c` (`rt_ct_scene_result` under `#ifdef EGG_VITA`, `next_state == 6 || 7`, `action == 3`) and
+  redirects cleanly back to the Title menu (`state 4`) with a localized notice while real-hardware freezes/bugs in
+  Extras sub-scenes (Theater, Gallery, Music, Dojo, Item, Endings, Atlas) are investigated and fixed. Desktop builds
+  are unaffected.
+- **Hardware validation:** Full on-device verification of LiveArea rendering, Core 0 `rt_halt()` idle relief,
+  debounced save smoothness, front touch across menus/System Settings/DS battle UI, and `eggoftime_perf.log`
+  telemetry is ongoing.
+
+---
+
+## 7. References & Attributions
+
+- **Upstream project:** [Egg of Time](https://github.com/power-pudu/egg-of-time) by Power Pudu (MIT License) —
+  original static recompiler, Nintendo DS hardware runtime, widescreen/single-screen design ([DESIGN.md](../DESIGN.md)),
+  and decompilation notes ([NOTES.md](../NOTES.md)).
+- **PlayStation Vita SDK:** [VitaSDK](https://github.com/vitasdk) (`arm-vita-eabi-gcc`, `vita.toolchain.cmake`,
+  `vita.cmake`, `vita-mksfoex`, `vita-pack-vpk`, `vita-parse-core`).
+- **SDL3 & Precompiled `SceGxm` Shaders:** [libsdl-org/SDL](https://github.com/libsdl-org/SDL) (v3.4.18, zlib
+  License). The precompiled `.gxp` shaders embedded in `runtime/vita_gxm.c` originate from
+  `src/render/vitagxm/SDL_render_vita_gxm_shaders.h` (Copyright (C) 1997-2026 Sam Lantinga `<slouken@libsdl.org>`,
+  zlib License).
+- **DS Decompilation & Analysis:** [ds-decomp (`dsd`)](https://github.com/AetiasHax/ds-decomp) and
+  [dsd-ghidra](https://github.com/AetiasHax/dsd-ghidra) by AetiasHax; [Capstone](https://www.capstone-engine.org).
+- **Hardware Documentation:** [GBATEK](https://problemkaputt.de/gbatek.htm) (Nintendo DS architecture) and VitaSDK
+  `psp2` headers.
+- **Bundled / Font Dependencies:** [minicoro](https://github.com/edubart/minicoro) (MIT),
+  [stb_truetype](https://github.com/nothings/stb) (MIT / Public Domain), PixelMplus10 (M+ FONTS PROJECT), and
+  Fusion Pixel Font 10px (TakWolf, SIL OFL 1.1).
