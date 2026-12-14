@@ -19,14 +19,17 @@ concurrency:
   group: "vita-builder-release"
   cancel-in-progress: false
 
+env:
+  VITASDK_SNAPSHOT_TAG: sdk-snapshot-20261213.1005.1
+  VITASDK_LINUX_URL: https://github.com/vitasdk/autobuilds/releases/download/sdk-snapshot-20261213.1005.1/vitasdk-x86_64-linux-gnu-2026-12-13_17-09-39.tar.bz2
+  VITASDK_WIN_URL: https://github.com/vitasdk/autobuilds/releases/download/sdk-snapshot-20261213.1005.1/vitasdk-x86_64-w64-mingw32-2026-12-13_17-30-20.tar.bz2
+
 jobs:
   build-runtime:
     if: >
       github.event_name != 'release' ||
       (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-latest
-    container:
-      image: vitasdk/vitasdk:latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -60,9 +63,26 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.tag }}
 
+      - name: Install pinned VitaSDK Linux snapshot (${{ env.VITASDK_SNAPSHOT_TAG }})
+        run: |
+          set -euo pipefail
+          curl -fsSL "${VITASDK_LINUX_URL}" -o /tmp/vitasdk.tar.bz2
+          rm -rf /tmp/vitasdk-extract
+          mkdir -p /tmp/vitasdk-extract
+          tar -xjf /tmp/vitasdk.tar.bz2 -C /tmp/vitasdk-extract
+          if [ -d /tmp/vitasdk-extract/vitasdk ]; then
+            SDK_ROOT="/tmp/vitasdk-extract/vitasdk"
+          else
+            SDK_ROOT="/tmp/vitasdk-extract"
+          fi
+          test -f "${SDK_ROOT}/share/vita.toolchain.cmake"
+          test -x "${SDK_ROOT}/bin/arm-vita-eabi-gcc"
+          echo "VITASDK=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "${SDK_ROOT}/bin" >> "${GITHUB_PATH}"
+
       - name: Build Vita runtime & SDL3 static libraries (no ROM needed)
         run: |
-          set -eu
+          set -euo pipefail
           GEN="Unix Makefiles"
           if command -v ninja >/dev/null 2>&1; then GEN="Ninja"; fi
           cmake -S . -B build-kit -G "${GEN}" \
@@ -75,6 +95,48 @@ jobs:
             echo "ABORT: Recompiled game symbols found in libeggoftime_runtime.a!"
             exit 1
           fi
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, tempfile
+          sdk = pathlib.Path(os.environ["VITASDK"])
+          newlib_h = (sdk / "arm-vita-eabi" / "include" / "_newlib_version.h").read_text(encoding="utf-8")
+          setjmp_h = (sdk / "arm-vita-eabi" / "include" / "machine" / "setjmp.h").read_text(encoding="utf-8")
+          ver = re.search(r'#define\s+_NEWLIB_VERSION\s+"([^"]+)"', newlib_h).group(1)
+          arm = re.search(r"#if\s+defined\(__arm__\)\s*\|\|\s*defined\(__thumb__\)(.*?)#endif", setjmp_h, re.S).group(1)
+          jblen = re.search(r"#define\s+_JBLEN\s+(\S+)", arm).group(1)
+          m_type = re.search(r"#define\s+_JBTYPE\s+(.+)", arm)
+          jbtype = " ".join(m_type.group(1).split()) if m_type else "int"
+          with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as tf:
+              tf.write("#include <setjmp.h>\n_Static_assert(sizeof(jmp_buf) >= 104, \"jmp_buf too small\");\n")
+              c_path = tf.name
+          try:
+              subprocess.run([str(sdk / "bin" / "arm-vita-eabi-gcc"), "-c", c_path, "-o", "/tmp/jmp_probe.o"], check=True)
+          finally:
+              os.unlink(c_path)
+          sizeof_jb = int(jblen) * (8 if "long long" in jbtype else 4)
+          dis = subprocess.check_output(
+              [str(sdk / "bin" / "arm-vita-eabi-objdump"), "-d", "build-kit/libeggoftime_runtime.a"],
+              text=True,
+          )
+          m_fn = re.search(r"<rt_call_unwindable>:\n(.*?)(?:\n\n|\Z)", dis, re.S)
+          if not m_fn:
+              raise SystemExit("ABORT: rt_call_unwindable not found in libeggoftime_runtime.a")
+          m_sub = re.search(r"\bsub(?:\.w)?\s+sp,\s*(?:sp,\s*)?#(\d+)", m_fn.group(1))
+          frame_bytes = int(m_sub.group(1)) if m_sub else 0
+          if frame_bytes < sizeof_jb + 16:
+              raise SystemExit(
+                  f"ABORT: rt_call_unwindable stack sub ({frame_bytes} B) too small for sizeof(jmp_buf)={sizeof_jb} B"
+              )
+          abi = {
+              "snapshot_tag": os.environ["VITASDK_SNAPSHOT_TAG"],
+              "newlib_version": ver,
+              "jblen": jblen,
+              "jbtype": jbtype,
+              "sizeof_jmp_buf": sizeof_jb,
+              "rt_call_unwindable_sub": frame_bytes,
+          }
+          pathlib.Path("build-kit/vitasdk_abi.json").write_text(json.dumps(abi, indent=2) + "\n", encoding="utf-8")
+          print("Recorded Linux VitaSDK ABI:", abi)
+          PY
 
       - name: Upload precompiled Vita static libraries
         uses: actions/upload-artifact@v4
@@ -83,6 +145,7 @@ jobs:
           path: |
             build-kit/libeggoftime_runtime.a
             build-kit/_deps/sdl3-build/libSDL3.a
+            build-kit/vitasdk_abi.json
           retention-days: 1
 
   package-and-release:
@@ -110,7 +173,9 @@ jobs:
             --build-dir build-kit \
             --out-dir dist-builder \
             --portable-win64 \
-            --skip-strip
+            --skip-strip \
+            --vitasdk-win-url "${VITASDK_WIN_URL}" \
+            --expected-abi build-kit/vitasdk_abi.json
           ls -lh dist-builder
           cat dist-builder/SHA256SUMS.txt
 

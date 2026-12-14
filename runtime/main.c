@@ -36,7 +36,9 @@ unsigned int sceUserMainThreadStackSize = 2 * 1024 * 1024;
 unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;
 
 static SDL_AtomicInt game_finished;
+static SDL_AtomicInt game_fatal;
 static SDL_AtomicInt vita_resumed;
+static SceUID main_thid = -1;
 
 static _Noreturn void vita_exit_clean(int code) {
     rt_stop_game(1000);
@@ -154,8 +156,16 @@ _Noreturn void rt_fatal(CPU *cpu, const char *fmt, ...) {
     }
     fflush(stderr);
     vita_prof_flush();
-    sceKernelExitProcess(1);
-    for (;;) {}
+    movie_reset();
+    SDL_SetAtomicInt(&game_fatal, 1);
+    SDL_SetAtomicInt(&game_finished, 1);
+    if (main_thid <= 0 || sceKernelGetThreadId() == main_thid) {
+        sceKernelExitProcess(1);
+    } else {
+        for (int i = 0; i < 30; i++) sceKernelDelayThread(50000);
+        sceKernelExitProcess(1);
+    }
+    for (;;) sceKernelDelayThread(100000);
 }
 
 static int SDLCALL game_thread(void *arg) {
@@ -187,6 +197,7 @@ static bool SDLCALL app_events(void *data, SDL_Event *e) {
 }
 
 int main(int argc, char **argv) {
+    main_thid = sceKernelGetThreadId();
     open_log();
     {
         int rc = sceKernelChangeThreadCpuAffinityMask(SCE_KERNEL_THREAD_ID_SELF, 0x40000);
@@ -603,6 +614,6 @@ int main(int argc, char **argv) {
     rt_rom_close();
     vita_prof_flush();
     if (stopped) SDL_Quit();
-    sceKernelExitProcess(0);
+    sceKernelExitProcess(SDL_GetAtomicInt(&game_fatal) ? 1 : 0);
     return 0;
 }

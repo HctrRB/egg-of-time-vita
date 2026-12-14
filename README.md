@@ -36,7 +36,7 @@ LiveArea packaging).
 
 > [!TIP]
 > **Web Hub & Browser Tools:** **[hctrrb.github.io/egg-of-time-vita](https://hctrrb.github.io/egg-of-time-vita/)** —
-> 1-click download for the zero-install Portable Builder (`EggOfTime-Vita-Builder-v0.4-win64.zip`), client-side `.nds`
+> 1-click download for the zero-install Portable Builder (`EggOfTime-Vita-Builder-v0.4.1-win64.zip`), client-side `.nds`
 > ROM SHA-1 validator, and client-side Steam `resources.bin` translation trimmer (nothing is ever uploaded).
 
 | Title Screen (ES, 960×544) | Millennial Fair (16:9 Widescreen) | Guardia Forest Battle (Classic UI) |

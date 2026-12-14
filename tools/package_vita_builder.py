@@ -29,10 +29,12 @@ import zipfile
 
 DSD_WIN_URL = "https://github.com/AetiasHax/ds-decomp/releases/download/v0.12.1/dsd-windows-x86_64.exe"
 PY_EMBED_URL = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
-VITASDK_WIN_FALLBACK_URL = (
+VITASDK_SNAPSHOT_TAG = "sdk-snapshot-20261213.1005.1"
+VITASDK_WIN_URL = (
     "https://github.com/vitasdk/autobuilds/releases/download/"
     "sdk-snapshot-20261213.1005.1/vitasdk-x86_64-w64-mingw32-2026-12-13_17-30-20.tar.bz2"
 )
+VITASDK_WIN_FALLBACK_URL = VITASDK_WIN_URL
 
 VITASDK_KEEP_BINS = {
     "arm-vita-eabi-gcc.exe",
@@ -898,7 +900,62 @@ def copy_trimmed_vitasdk_win(src_sdk: pathlib.Path, dst_sdk: pathlib.Path) -> No
         )
 
 
-def bundle_portable_win64_tools(stage: pathlib.Path, cache_dir: pathlib.Path, local_vitasdk: pathlib.Path | None) -> None:
+def inspect_vitasdk_abi(sdk_dir: pathlib.Path) -> dict[str, str]:
+    """Reads newlib version and ARM jmp_buf layout from VitaSDK headers."""
+    newlib_hdr = sdk_dir / "arm-vita-eabi" / "include" / "_newlib_version.h"
+    setjmp_hdr = sdk_dir / "arm-vita-eabi" / "include" / "machine" / "setjmp.h"
+    if not newlib_hdr.is_file() or not setjmp_hdr.is_file():
+        raise SystemExit(f"ERROR: Missing newlib/setjmp headers inside VitaSDK: {sdk_dir}")
+
+    newlib_text = newlib_hdr.read_text(encoding="utf-8", errors="replace")
+    m_ver = re.search(r'#define\s+_NEWLIB_VERSION\s+"([^"]+)"', newlib_text)
+    if not m_ver:
+        raise SystemExit(f"ERROR: Could not parse _NEWLIB_VERSION from {newlib_hdr}")
+
+    setjmp_text = setjmp_hdr.read_text(encoding="utf-8", errors="replace")
+    m_arm = re.search(
+        r"#if\s+defined\(__arm__\)\s*\|\|\s*defined\(__thumb__\)(.*?)#endif",
+        setjmp_text,
+        re.S,
+    )
+    if not m_arm:
+        raise SystemExit(f"ERROR: Could not locate ARM block in {setjmp_hdr}")
+    arm_block = m_arm.group(1)
+    m_len = re.search(r"#define\s+_JBLEN\s+(\S+)", arm_block)
+    if not m_len:
+        raise SystemExit(f"ERROR: Could not parse _JBLEN in {setjmp_hdr}")
+    m_type = re.search(r"#define\s+_JBTYPE\s+(.+)", arm_block)
+    jbtype = " ".join(m_type.group(1).split()) if m_type else "int"
+    return {
+        "newlib_version": m_ver.group(1),
+        "jblen": m_len.group(1),
+        "jbtype": jbtype,
+    }
+
+
+def verify_vitasdk_abi(sdk_dir: pathlib.Path, expected_abi_path: pathlib.Path) -> None:
+    expected = json.loads(expected_abi_path.read_text(encoding="utf-8"))
+    actual = inspect_vitasdk_abi(sdk_dir)
+    for key in ("newlib_version", "jblen", "jbtype"):
+        if str(actual.get(key)) != str(expected.get(key)):
+            raise SystemExit(
+                f"ABORT: VitaSDK ABI mismatch for {key}: "
+                f"runtime built with {expected.get(key)!r}, bundled Windows SDK has {actual.get(key)!r}"
+            )
+    print(
+        f"      Verified VitaSDK ABI parity: newlib={actual['newlib_version']}, "
+        f"_JBLEN={actual['jblen']}, _JBTYPE={actual['jbtype']}",
+        flush=True,
+    )
+
+
+def bundle_portable_win64_tools(
+    stage: pathlib.Path,
+    cache_dir: pathlib.Path,
+    local_vitasdk: pathlib.Path | None,
+    vitasdk_win_url: str = "",
+    expected_abi: pathlib.Path | None = None,
+) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. ds-decomp (dsd.exe v0.12.1)
@@ -951,7 +1008,7 @@ def bundle_portable_win64_tools(stage: pathlib.Path, cache_dir: pathlib.Path, lo
         print(f"Using local Windows VitaSDK from {local_vitasdk} ...", flush=True)
         copy_trimmed_vitasdk_win(local_vitasdk, stage / "vitasdk")
     else:
-        sdk_url = resolve_latest_vitasdk_win_url()
+        sdk_url = vitasdk_win_url.strip() or VITASDK_WIN_URL
         sdk_tar = download_file(sdk_url, cache_dir / pathlib.Path(sdk_url).name)
         sdk_extract = cache_dir / "vitasdk_win_extracted"
         if not (sdk_extract / "vitasdk" / "bin" / "arm-vita-eabi-gcc.exe").is_file():
@@ -967,19 +1024,24 @@ def bundle_portable_win64_tools(stage: pathlib.Path, cache_dir: pathlib.Path, lo
             src_sdk = sdk_extract
         copy_trimmed_vitasdk_win(src_sdk, stage / "vitasdk")
 
+    if expected_abi is not None:
+        verify_vitasdk_abi(stage / "vitasdk", expected_abi)
+
     (stage / "licenses" / "THIRD-PARTY-NOTICES.txt").parent.mkdir(parents=True, exist_ok=True)
     (stage / "licenses" / "THIRD-PARTY-NOTICES.txt").write_text(THIRD_PARTY_NOTICES, encoding="utf-8", newline="\n")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package EggOfTime Vita Builder archive")
-    ap.add_argument("--version", default="v0.4", help="Release version label (e.g. v0.4)")
+    ap.add_argument("--version", default="v0.4.1", help="Release version label (e.g. v0.4.1)")
     ap.add_argument("--build-dir", default="build-vita", help="Completed Vita CMake build directory")
     ap.add_argument("--out-dir", default="dist-builder", help="Output directory for zip and checksums")
     ap.add_argument("--portable-win64", action="store_true", help="Bundle Windows VitaSDK + Python 3.12 + Capstone + dsd.exe (zero-install)")
     ap.add_argument("--skip-strip", action="store_true", help="Assume prebuilt libeggoftime_runtime.a and libSDL3.a are already stripped/audited")
     ap.add_argument("--cache-dir", default="", help="Optional download cache directory for portable tools")
     ap.add_argument("--local-win-vitasdk", default="", help="Optional existing Windows VitaSDK directory (avoids redownload on Windows)")
+    ap.add_argument("--vitasdk-win-url", default="", help="Pinned VitaSDK Windows tarball URL matching runtime build")
+    ap.add_argument("--expected-abi", default="", help="Path to vitasdk_abi.json to enforce newlib/setjmp ABI parity")
     args = ap.parse_args()
 
     repo = pathlib.Path(__file__).resolve().parent.parent
@@ -1054,7 +1116,8 @@ def main() -> int:
         if args.portable_win64:
             cache_dir = pathlib.Path(args.cache_dir).resolve() if args.cache_dir else (pathlib.Path(tmp) / "cache")
             local_sdk = pathlib.Path(args.local_win_vitasdk).resolve() if args.local_win_vitasdk else None
-            bundle_portable_win64_tools(stage, cache_dir, local_sdk)
+            expected_abi = pathlib.Path(args.expected_abi).resolve() if args.expected_abi else None
+            bundle_portable_win64_tools(stage, cache_dir, local_sdk, args.vitasdk_win_url, expected_abi)
 
         (stage / "build_vpk.py").write_text(BUILD_VPK_PY, encoding="utf-8", newline="\n")
         (stage / "Build_VPK.bat").write_text(BUILD_VPK_BAT, encoding="utf-8", newline="\r\n")

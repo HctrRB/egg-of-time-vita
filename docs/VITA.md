@@ -218,15 +218,17 @@ Copy `resources.bin` to `ux0:data/eggoftime/resources.bin` on your Vita.
 ### Automated Portable Builder & Release Pipeline
 
 - `.github/workflows/release-builder.yml`: runs on every published GitHub Release (`v*`). Builds `libeggoftime_runtime.a`
-  and `libSDL3.a` inside `vitasdk/vitasdk:latest` with `-DEGG_RUNTIME_LIB_ONLY=ON` (verifying zero game symbols via `nm`),
-  packages `EggOfTime-Vita-Builder-<tag>-win64.zip` (`tools/package_vita_builder.py --portable-win64`, bundling a
-  trimmed hard-float VitaSDK Windows x64 toolchain, embedded Python 3.12.8 + Capstone, `dsd.exe` v0.12.1, LiveArea assets,
-  recompiler scripts, and `Build_VPK.bat` / `build_vpk.py` local web UI), uploads it to the Release, and triggers
-  `.github/workflows/pages.yml` to refresh `https://hctrrb.github.io/egg-of-time-vita/`.
+  and `libSDL3.a` using the exact same pinned VitaSDK snapshot (`sdk-snapshot-20261213.1005.1`, newlib `4.6.0`) as the
+  bundled Windows toolchain with `-DEGG_RUNTIME_LIB_ONLY=ON` (verifying zero game symbols via `nm` and enforcing
+  `jmp_buf`/newlib ABI parity via `vitasdk_abi.json`), packages `EggOfTime-Vita-Builder-<tag>-win64.zip`
+  (`tools/package_vita_builder.py --portable-win64`, bundling a trimmed hard-float VitaSDK Windows x64 toolchain,
+  embedded Python 3.12.8 + Capstone, `dsd.exe` v0.12.1, LiveArea assets, recompiler scripts, and `Build_VPK.bat` /
+  `build_vpk.py` local web UI), uploads it to the Release, and triggers `.github/workflows/pages.yml` to refresh
+  `https://hctrrb.github.io/egg-of-time-vita/`.
 - Local packaging command (from a completed `build-vita/`):
 
   ```sh
-  python tools/package_vita_builder.py --version v0.4 --build-dir build-vita --out-dir dist-builder --portable-win64
+  python tools/package_vita_builder.py --version v0.4.1 --build-dir build-vita --out-dir dist-builder --portable-win64
   ```
 
 ---
