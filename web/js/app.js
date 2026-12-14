@@ -38,7 +38,10 @@
 
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
-      if (key) el.textContent = t(key);
+      const dict = (window.EGG_I18N && window.EGG_I18N[currentLang]) || {};
+      if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
+        el.textContent = dict[key];
+      }
     });
 
     document.querySelectorAll(".lang-btn").forEach((btn) => {
