@@ -82,15 +82,15 @@
       primaryBtn.textContent = `${t("dl_ready_btn")} (${tag})`;
       statusEl.innerHTML =
         currentLang === "es"
-          ? `Sincronizado con <a href="${htmlUrl}" target="_blank" rel="noopener"><strong>${tag}</strong></a> · <code>${asset.name}</code> (${formatBytes(asset.size)})`
-          : `Synced with <a href="${htmlUrl}" target="_blank" rel="noopener"><strong>${tag}</strong></a> · <code>${asset.name}</code> (${formatBytes(asset.size)})`;
+          ? `Versión <a href="${htmlUrl}" target="_blank" rel="noopener"><strong>${tag}</strong></a> · <code>${asset.name}</code> (${formatBytes(asset.size)})`
+          : `Version <a href="${htmlUrl}" target="_blank" rel="noopener"><strong>${tag}</strong></a> · <code>${asset.name}</code> (${formatBytes(asset.size)})`;
     } else if (lastReleaseInfo.tag) {
       primaryBtn.href = lastReleaseInfo.htmlUrl || RELEASES_URL;
       primaryBtn.textContent = `${t("dl_fallback_btn")} (${lastReleaseInfo.tag})`;
       statusEl.innerHTML =
         currentLang === "es"
-          ? `Última Release: <strong>${lastReleaseInfo.tag}</strong> · ${t("dl_none_yet")}`
-          : `Latest Release: <strong>${lastReleaseInfo.tag}</strong> · ${t("dl_none_yet")}`;
+          ? `Versión <strong>${lastReleaseInfo.tag}</strong> · ${t("dl_none_yet")}`
+          : `Version <strong>${lastReleaseInfo.tag}</strong> · ${t("dl_none_yet")}`;
     } else {
       primaryBtn.href = lastReleaseInfo.htmlUrl || RELEASES_URL;
       primaryBtn.textContent = t("dl_fallback_btn");

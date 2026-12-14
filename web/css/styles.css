@@ -551,6 +551,19 @@ section {
   color: var(--text-muted);
 }
 
+.mini-steps {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  list-style: none;
+  display: grid;
+  gap: 0.42rem;
+  background: rgba(8, 12, 20, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
 .tool-output {
   font-size: 0.86rem;
   border-radius: var(--radius-sm);

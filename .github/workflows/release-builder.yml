@@ -1,0 +1,130 @@
+name: Build & Attach Vita Builder Kit to Release
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to build and attach EggOfTime-Vita-Builder-<tag>.zip to (defaults to latest)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: "vita-builder-release"
+  cancel-in-progress: false
+
+jobs:
+  build-kit:
+    if: >
+      github.event_name != 'release' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+    steps:
+      - name: Resolve target release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${EVENT_TAG}}"
+          if [[ -z "${TAG}" ]]; then
+            TAG="$(python3 - <<'PY'
+          import json, os, urllib.request
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['REPO']}/releases/latest",
+              headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"},
+          )
+          with urllib.request.urlopen(req) as resp:
+              print(json.load(resp)["tag_name"])
+          PY
+            )"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Target release tag: ${TAG}"
+
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Build Vita runtime & SDL3 static libraries (no ROM needed)
+        run: |
+          GEN="Unix Makefiles"
+          if command -v ninja >/dev/null 2>&1; then GEN="Ninja"; fi
+          cmake -S . -B build-kit -G "${GEN}" \
+            -DCMAKE_TOOLCHAIN_FILE="${VITASDK}/share/vita.toolchain.cmake" \
+            -DEGG_RUNTIME_LIB_ONLY=ON \
+            -DEGG_VERSION="${{ steps.tag.outputs.tag }}"
+          cmake --build build-kit -j "$(nproc)"
+
+      - name: Package clean Vita Builder Kit (.zip + SHA256SUMS.txt)
+        run: |
+          python3 tools/package_vita_builder.py \
+            --version "${{ steps.tag.outputs.tag }}" \
+            --build-dir build-kit \
+            --out-dir dist-builder
+          ls -lh dist-builder
+
+      - name: Upload kit artifact for release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: vita-builder-kit
+          path: dist-builder/
+          retention-days: 1
+
+  attach-and-sync:
+    needs: build-kit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download kit artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: vita-builder-kit
+          path: dist-builder
+
+      - name: Resolve release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${EVENT_TAG}}"
+          if [[ -z "${TAG}" ]]; then
+            TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name')"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Attach Builder Kit to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" \
+            "dist-builder/EggOfTime-Vita-Builder-${TAG}.zip" \
+            "dist-builder/SHA256SUMS.txt" \
+            --repo "${REPO}" \
+            --clobber
+
+      - name: Trigger GitHub Pages refresh with new Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh workflow run pages.yml --repo "${REPO}" --ref main -f release_tag="${TAG}"

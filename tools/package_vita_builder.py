@@ -46,6 +46,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 KNOWN_ROMS = {
@@ -84,8 +85,8 @@ def find_vitasdk_bin() -> pathlib.Path:
     found = shutil.which("arm-vita-eabi-gcc")
     if found:
         return pathlib.Path(found).parent
-    raise SystemExit(
-        "ERROR: VitaSDK not found. Install VitaSDK (https://vitasdk.org/) and set VITASDK in your environment."
+    raise RuntimeError(
+        "VitaSDK not found. Install VitaSDK (https://vitasdk.org/) and set VITASDK in your environment."
     )
 
 
@@ -99,8 +100,8 @@ def find_dsd(kit_dir: pathlib.Path) -> pathlib.Path:
     found = shutil.which("dsd")
     if found:
         return pathlib.Path(found)
-    raise SystemExit(
-        "ERROR: ds-decomp (dsd v0.12.1) not found.\n"
+    raise RuntimeError(
+        "ds-decomp (dsd v0.12.1) not found.\n"
         "Download dsd v0.12.1 from https://github.com/AetiasHax/ds-decomp/releases\n"
         "and place dsd.exe (or dsd) in this folder or on your PATH."
     )
@@ -117,10 +118,23 @@ def sha1_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd(cmd: list[str], cwd: pathlib.Path | None = None) -> None:
-    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None)
-    if res.returncode != 0:
-        raise SystemExit(f"Command failed (exit {res.returncode}): {' '.join(cmd)}")
+def run_cmd(cmd: list[str], cwd: pathlib.Path | None = None, log_fn=None) -> None:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.rstrip()
+        if line and log_fn:
+            log_fn(f"      {line}")
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"Command failed (exit {rc}): {' '.join(cmd)}")
 
 
 def tool_path(vitasdk_bin: pathlib.Path, name: str) -> str:
@@ -128,35 +142,41 @@ def tool_path(vitasdk_bin: pathlib.Path, name: str) -> str:
     return str(vitasdk_bin / f"{name}{ext}")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Build eggoftime.vpk from your Chrono Trigger DS ROM.")
-    ap.add_argument("rom", help="Path to your unmodified Chrono Trigger (.nds) ROM dump")
-    ap.add_argument("-o", "--output", default="eggoftime.vpk", help="Output VPK path (default: eggoftime.vpk)")
-    ap.add_argument("-j", "--jobs", type=int, default=max(1, os.cpu_count() or 4), help="Parallel compile jobs")
-    ap.add_argument("--work-dir", default="work", help="Working directory for extract/gen/obj (default: ./work)")
-    args = ap.parse_args()
+def build_vpk(
+    rom_path: pathlib.Path,
+    out_vpk: pathlib.Path,
+    work_dir: pathlib.Path,
+    jobs: int,
+    steam_resources: pathlib.Path | None = None,
+    log_fn=None,
+) -> pathlib.Path:
+    def log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+        else:
+            print(msg, flush=True)
 
     t0 = time.time()
     kit_dir = pathlib.Path(__file__).resolve().parent
-    rom_path = pathlib.Path(args.rom).resolve()
-    out_vpk = pathlib.Path(args.output).resolve()
-    work_dir = pathlib.Path(args.work_dir).resolve()
+    rom_path = rom_path.resolve()
+    out_vpk = out_vpk.resolve()
+    work_dir = work_dir.resolve()
 
     if not rom_path.is_file():
-        raise SystemExit(f"ERROR: ROM file not found: {rom_path}")
+        raise RuntimeError(f"ROM file not found: {rom_path}")
 
-    print(f"[1/6] Checking ROM SHA-1: {rom_path.name} ...")
+    log(f"[1/6] Checking ROM SHA-1: {rom_path.name} ...")
     digest = sha1_file(rom_path)
     if digest not in KNOWN_ROMS:
-        raise SystemExit(
-            f"ERROR: Unrecognized ROM SHA-1: {digest}\n"
+        raise RuntimeError(
+            f"Unrecognized ROM SHA-1: {digest}\n"
             "Expected an unmodified Chrono Trigger DS dump:\n"
             "  Europe (YQUP): a6c69d789a6f2e31b27fba950423bea3c2f30a37\n"
             "  USA    (YQUE): 11f9e8204e484eab42181b210c9f214584be75bf\n"
             "  Japan  (YQUJ): afc91a3f1f6c1bd02845b76416239e4dabfae19f"
         )
     region, code = KNOWN_ROMS[digest]
-    print(f"      Verified {region} ({code}) ROM.")
+    log(f"      Verified {region} ({code}) ROM.")
 
     vitasdk_bin = find_vitasdk_bin()
     dsd_bin = find_dsd(kit_dir)
@@ -167,24 +187,37 @@ def main() -> int:
     work_dir.mkdir(parents=True, exist_ok=True)
     obj_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[2/6] Extracting ROM with {dsd_bin.name} ...")
-    if not (extract_dir / "config.yaml").is_file():
-        run_cmd([str(dsd_bin), "rom", "extract", "--rom", str(rom_path), "--output-path", str(extract_dir)])
-    else:
-        print("      Reusing existing extraction.")
+    bundled_steam: pathlib.Path | None = None
+    if steam_resources is not None:
+        steam_resources = steam_resources.resolve()
+        if not steam_resources.is_file():
+            raise RuntimeError(f"Steam resources.bin not found: {steam_resources}")
+        trimmed_out = work_dir / "resources.bin"
+        log(f"[Steam] Preparing 9-language text pack from {steam_resources.name} ...")
+        sys.path.insert(0, str(kit_dir / "tools"))
+        import pack_steam_langs  # type: ignore
+        cnt, langs, total_b = pack_steam_langs.trim_resources(steam_resources, trimmed_out)
+        log(f"      Ready: {cnt} files ({', '.join(langs)}) -> {total_b:,} bytes")
+        bundled_steam = trimmed_out
 
-    print("[3/6] Translating ARM9/Thumb functions to C ...")
+    log(f"[2/6] Extracting ROM with {dsd_bin.name} ...")
+    if not (extract_dir / "config.yaml").is_file():
+        run_cmd([str(dsd_bin), "rom", "extract", "--rom", str(rom_path), "--output-path", str(extract_dir)], log_fn=log)
+    else:
+        log("      Reusing existing extraction.")
+
+    log("[3/6] Translating ARM9/Thumb functions to C ...")
     run_cmd([
         sys.executable, "-I",
         str(kit_dir / "tools" / "recomp" / "recomp.py"),
         str(kit_dir),
         str(gen_dir),
         "--extract", str(extract_dir),
-    ])
+    ], log_fn=log)
 
     gen_sources = sorted(gen_dir.glob("*.c"), key=lambda p: p.stat().st_size, reverse=True)
     if not gen_sources:
-        raise SystemExit("ERROR: Recompiler produced no C source files.")
+        raise RuntimeError("Recompiler produced no C source files.")
 
     gcc = tool_path(vitasdk_bin, "arm-vita-eabi-gcc")
     include_dir = kit_dir / "include"
@@ -196,7 +229,7 @@ def main() -> int:
         f"-I{include_dir}", f"-I{gen_dir}",
     ]
 
-    print(f"[4/6] Compiling {len(gen_sources)} generated C files ({args.jobs} parallel jobs) ...", flush=True)
+    log(f"[4/6] Compiling {len(gen_sources)} generated C files ({jobs} parallel jobs) ...")
     obj_files: list[pathlib.Path] = []
     tasks: list[tuple[pathlib.Path, pathlib.Path]] = []
     for src in gen_sources:
@@ -206,20 +239,20 @@ def main() -> int:
 
     def compile_one(pair: tuple[pathlib.Path, pathlib.Path]) -> None:
         src, obj = pair
-        res = subprocess.run([gcc, *cflags, "-c", str(src), "-o", str(obj)])
+        res = subprocess.run([gcc, *cflags, "-c", str(src), "-o", str(obj)], capture_output=True, text=True)
         if res.returncode != 0:
-            raise RuntimeError(f"Failed to compile {src.name}")
+            raise RuntimeError(f"Failed to compile {src.name}:\n{res.stderr}")
 
     done_count = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         futs = [pool.submit(compile_one, t) for t in tasks]
         for fut in concurrent.futures.as_completed(futs):
             fut.result()
             done_count += 1
             if done_count % 5 == 0 or done_count == len(tasks):
-                print(f"      Compiled {done_count}/{len(tasks)}", flush=True)
+                log(f"      Compiled {done_count}/{len(tasks)}")
 
-    print("[5/6] Linking with precompiled Vita runtime + SDL3 ...")
+    log("[5/6] Linking with precompiled Vita runtime + SDL3 ...")
     elf_path = work_dir / "eggoftime.elf"
     velf_path = work_dir / "eggoftime.velf"
     self_path = work_dir / "eggoftime.self"
@@ -237,11 +270,11 @@ def main() -> int:
         "-Wl,--end-group",
         *SCE_STUBS,
     ]
-    run_cmd(link_cmd)
+    run_cmd(link_cmd, log_fn=log)
 
-    print("[6/6] Packaging PlayStation Vita VPK (EGGT00001) ...")
-    run_cmd([tool_path(vitasdk_bin, "vita-elf-create"), str(elf_path), str(velf_path)])
-    run_cmd([tool_path(vitasdk_bin, "vita-make-fself"), "-c", "-s", str(velf_path), str(self_path)])
+    log("[6/6] Packaging PlayStation Vita VPK (EGGT00001) ...")
+    run_cmd([tool_path(vitasdk_bin, "vita-elf-create"), str(elf_path), str(velf_path)], log_fn=log)
+    run_cmd([tool_path(vitasdk_bin, "vita-make-fself"), "-c", "-s", str(velf_path), str(self_path)], log_fn=log)
     run_cmd([
         tool_path(vitasdk_bin, "vita-mksfoex"),
         "-d", "ATTRIBUTE2=12",
@@ -249,7 +282,7 @@ def main() -> int:
         "-s", "TITLE_ID=EGGT00001",
         "Egg of Time",
         str(sfo_path),
-    ])
+    ], log_fn=log)
 
     sce_sys = kit_dir / "sce_sys"
     pack_cmd = [
@@ -259,18 +292,177 @@ def main() -> int:
         "-a", f"{sce_sys / 'livearea' / 'contents' / 'bg0.png'}=sce_sys/livearea/contents/bg0.png",
         "-a", f"{sce_sys / 'livearea' / 'contents' / 'startup.png'}=sce_sys/livearea/contents/startup.png",
         "-a", f"{sce_sys / 'livearea' / 'contents' / 'template.xml'}=sce_sys/livearea/contents/template.xml",
-        "-s", str(sfo_path),
-        "-b", str(self_path),
-        str(out_vpk),
     ]
-    run_cmd(pack_cmd)
+    if bundled_steam is not None:
+        pack_cmd.extend(["-a", f"{bundled_steam}=resources.bin"])
+    pack_cmd.extend(["-s", str(sfo_path), "-b", str(self_path), str(out_vpk)])
+    run_cmd(pack_cmd, log_fn=log)
 
     elapsed = time.time() - t0
-    print(f"\nSUCCESS: Built {out_vpk} ({out_vpk.stat().st_size:,} bytes) in {elapsed:.1f}s")
-    print("Next steps:")
-    print(f"  1. Install {out_vpk.name} on your PS Vita via VitaShell.")
-    print("  2. Copy your CT.nds dump to ux0:data/eggoftime/CT.nds.")
+    log(f"\nSUCCESS: Built {out_vpk} ({out_vpk.stat().st_size:,} bytes) in {elapsed:.1f}s")
+    log("Next steps on PS Vita:")
+    log(f"  1. Install {out_vpk.name} via VitaShell.")
+    log("  2. Copy your CT.nds dump to ux0:data/eggoftime/CT.nds.")
+    if bundled_steam is not None:
+        log("  3. Steam translations (9 languages) are bundled inside the VPK.")
+        log("     In-game: press SELECT -> System Settings -> Language -> Español (Steam).")
+    else:
+        log("  3. Optional: copy a trimmed Steam resources.bin to ux0:data/eggoftime/resources.bin for 9 languages.")
+    return out_vpk
+
+
+def launch_gui() -> int:
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, scrolledtext
+    except Exception:
+        print("Usage: python build_vpk.py <path/to/CT.nds> [--steam-resources <path/to/resources.bin>]", file=sys.stderr)
+        return 2
+
+    kit_dir = pathlib.Path(__file__).resolve().parent
+    root = tk.Tk()
+    root.title("Egg of Time — PlayStation Vita VPK Builder")
+    root.geometry("700x520")
+    root.minsize(640, 480)
+    root.configure(bg="#0d1321")
+
+    fg = "#eef2f9"
+    muted = "#9aa7bd"
+    gold = "#f2cb72"
+    card = "#141d30"
+
+    rom_var = tk.StringVar()
+    steam_var = tk.StringVar()
+    out_var = tk.StringVar(value=str(kit_dir / "eggoftime.vpk"))
+    status_var = tk.StringVar(value="Select your unmodified Chrono Trigger (.nds) ROM to begin.")
+
+    tk.Label(root, text="Egg of Time — PlayStation Vita Builder", font=("Segoe UI", 15, "bold"), fg=gold, bg="#0d1321").pack(anchor="w", padx=16, pady=(14, 2))
+    tk.Label(root, text="Builds eggoftime.vpk locally from your own Chrono Trigger DS ROM (+ optional Steam 9-language text pack).", font=("Segoe UI", 9), fg=muted, bg="#0d1321").pack(anchor="w", padx=16, pady=(0, 10))
+
+    form = tk.Frame(root, bg=card, bd=1, relief="solid", padx=12, pady=10)
+    form.pack(fill="x", padx=16, pady=4)
+
+    def add_row(row_idx: int, label: str, var: tk.StringVar, browse_cmd) -> None:
+        tk.Label(form, text=label, fg=fg, bg=card, font=("Segoe UI", 9, "bold")).grid(row=row_idx, column=0, sticky="w", pady=5)
+        tk.Entry(form, textvariable=var, width=56, bg="#090e18", fg=fg, insertbackground=fg, relief="flat").grid(row=row_idx, column=1, padx=8, pady=5, sticky="ew")
+        tk.Button(form, text="Browse...", command=browse_cmd, bg="#202e4a", fg=fg, relief="flat", padx=10).grid(row=row_idx, column=2, pady=5)
+
+    form.columnconfigure(1, weight=1)
+
+    def pick_rom() -> None:
+        p = filedialog.askopenfilename(title="Select Chrono Trigger DS ROM (.nds)", filetypes=[("Nintendo DS ROM", "*.nds"), ("All files", "*.*")])
+        if p:
+            rom_var.set(p)
+            status_var.set("Checking ROM SHA-1...")
+            root.update_idletasks()
+            try:
+                d = sha1_file(pathlib.Path(p))
+                if d in KNOWN_ROMS:
+                    reg, code = KNOWN_ROMS[d]
+                    status_var.set(f"Verified ROM: {reg} ({code}) · SHA-1 OK")
+                else:
+                    status_var.set(f"Warning: SHA-1 {d[:12]}... is not a recognized unmodified dump.")
+            except Exception as exc:
+                status_var.set(f"Error reading ROM: {exc}")
+
+    def pick_steam() -> None:
+        p = filedialog.askopenfilename(title="Select Steam resources.bin (full or trimmed)", filetypes=[("Steam resources.bin", "*.bin"), ("All files", "*.*")])
+        if p:
+            steam_var.set(p)
+
+    def pick_out() -> None:
+        p = filedialog.asksaveasfilename(title="Save eggoftime.vpk", defaultextension=".vpk", initialfile="eggoftime.vpk", filetypes=[("PS Vita VPK", "*.vpk")])
+        if p:
+            out_var.set(p)
+
+    add_row(0, "ROM (.nds) *:", rom_var, pick_rom)
+    add_row(1, "Steam resources.bin (opt.):", steam_var, pick_steam)
+    add_row(2, "Output VPK:", out_var, pick_out)
+
+    tk.Label(form, text="Optional Steam file accepts either Steam's full resources.bin (auto-trimmed to ~2.7 MiB) or the web-trimmed file.\nInside Vita, choose Español (Steam) or any other language under SELECT -> System Settings -> Language.", fg=muted, bg=card, font=("Segoe UI", 8), justify="left").grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+    tk.Label(root, textvariable=status_var, fg="#3fd7e8", bg="#0d1321", font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=16, pady=(8, 4))
+
+    log_box = scrolledtext.ScrolledText(root, height=13, bg="#080c14", fg="#d7e0ef", font=("Consolas", 9), relief="flat", state="disabled")
+    log_box.pack(fill="both", expand=True, padx=16, pady=4)
+
+    def append_log(msg: str) -> None:
+        def _do() -> None:
+            log_box.configure(state="normal")
+            log_box.insert("end", msg + "\n")
+            log_box.see("end")
+            log_box.configure(state="disabled")
+        root.after(0, _do)
+
+    btn_frame = tk.Frame(root, bg="#0d1321")
+    btn_frame.pack(fill="x", padx=16, pady=(6, 12))
+
+    build_btn = tk.Button(btn_frame, text="Build eggoftime.vpk", font=("Segoe UI", 10, "bold"), bg=gold, fg="#120f08", relief="flat", padx=18, pady=6)
+    build_btn.pack(side="right")
+
+    def on_build() -> None:
+        if not rom_var.get().strip():
+            messagebox.showwarning("ROM required", "Please select your Chrono Trigger (.nds) ROM first.")
+            return
+        build_btn.configure(state="disabled", text="Building...")
+        status_var.set("Building eggoftime.vpk (this takes a few minutes on the first run)...")
+
+        def worker() -> None:
+            try:
+                steam_p = pathlib.Path(steam_var.get().strip()) if steam_var.get().strip() else None
+                out_p = build_vpk(
+                    rom_path=pathlib.Path(rom_var.get().strip()),
+                    out_vpk=pathlib.Path(out_var.get().strip()),
+                    work_dir=kit_dir / "work",
+                    jobs=max(1, os.cpu_count() or 4),
+                    steam_resources=steam_p,
+                    log_fn=append_log,
+                )
+                root.after(0, lambda: (
+                    status_var.set(f"Done! Created {out_p.name}"),
+                    build_btn.configure(state="normal", text="Build eggoftime.vpk"),
+                    messagebox.showinfo("Build Complete", f"Created:\n{out_p}\n\n1. Install via VitaShell.\n2. Copy CT.nds to ux0:data/eggoftime/CT.nds."),
+                ))
+            except Exception as exc:
+                err_msg = str(exc)
+                append_log(f"ERROR: {err_msg}")
+                root.after(0, lambda: (
+                    status_var.set("Build failed — see log below."),
+                    build_btn.configure(state="normal", text="Build eggoftime.vpk"),
+                    messagebox.showerror("Build Failed", err_msg),
+                ))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    build_btn.configure(command=on_build)
+    root.mainloop()
     return 0
+
+
+def main() -> int:
+    if len(sys.argv) == 1 or "--gui" in sys.argv[1:]:
+        return launch_gui()
+
+    ap = argparse.ArgumentParser(description="Build eggoftime.vpk from your Chrono Trigger DS ROM.")
+    ap.add_argument("rom", help="Path to your unmodified Chrono Trigger (.nds) ROM dump")
+    ap.add_argument("-o", "--output", default="eggoftime.vpk", help="Output VPK path (default: eggoftime.vpk)")
+    ap.add_argument("-s", "--steam-resources", default=None, help="Optional Steam resources.bin (full or trimmed) to embed for 9 languages")
+    ap.add_argument("-j", "--jobs", type=int, default=max(1, os.cpu_count() or 4), help="Parallel compile jobs")
+    ap.add_argument("--work-dir", default="work", help="Working directory for extract/gen/obj (default: ./work)")
+    args = ap.parse_args()
+
+    try:
+        build_vpk(
+            rom_path=pathlib.Path(args.rom),
+            out_vpk=pathlib.Path(args.output),
+            work_dir=pathlib.Path(args.work_dir),
+            jobs=args.jobs,
+            steam_resources=pathlib.Path(args.steam_resources) if args.steam_resources else None,
+        )
+        return 0
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
@@ -280,20 +472,17 @@ if __name__ == "__main__":
 BUILD_VPK_BAT = r'''@echo off
 setlocal
 if "%~1"=="" (
-    echo Drag and drop your Chrono Trigger (.nds) ROM onto Build_VPK.bat
-    echo or run: Build_VPK.bat "path\to\CT.nds"
+    python "%~dp0build_vpk.py" --gui
+) else (
+    python "%~dp0build_vpk.py" "%~1"
     pause
-    exit /b 1
 )
-python "%~dp0build_vpk.py" "%~1"
-pause
 '''
 
 BUILD_VPK_SH = '''#!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 path/to/CT.nds" >&2
-  exit 1
+  exec python3 "$(dirname "$0")/build_vpk.py" --gui
 fi
 exec python3 "$(dirname "$0")/build_vpk.py" "$@"
 '''
@@ -369,16 +558,18 @@ def main() -> int:
     out_dir = pathlib.Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    runtime_sources = parse_runtime_sources(repo / "CMakeLists.txt")
-    obj_root = build_dir / "CMakeFiles" / "eggoftime.dir"
+    prebuilt_rt = build_dir / "libeggoftime_runtime.a"
     runtime_objs = []
-    for rel in runtime_sources:
-        obj = obj_root / f"{rel}.obj"
-        if not obj.is_file():
-            obj = obj_root / f"{rel}.o"
-        if not obj.is_file():
-            raise SystemExit(f"ERROR: Missing compiled runtime object for {rel}: {obj}")
-        runtime_objs.append(obj)
+    if not prebuilt_rt.is_file():
+        runtime_sources = parse_runtime_sources(repo / "CMakeLists.txt")
+        obj_root = build_dir / "CMakeFiles" / "eggoftime.dir"
+        for rel in runtime_sources:
+            obj = obj_root / f"{rel}.obj"
+            if not obj.is_file():
+                obj = obj_root / f"{rel}.o"
+            if not obj.is_file():
+                raise SystemExit(f"ERROR: Missing compiled runtime object for {rel}: {obj}")
+            runtime_objs.append(obj)
 
     sdl3_lib = build_dir / "_deps" / "sdl3-build" / "libSDL3.a"
     if not sdl3_lib.is_file():
@@ -393,9 +584,12 @@ def main() -> int:
         (stage / "lib").mkdir(parents=True)
         (stage / "include").mkdir(parents=True)
 
-        # Archive strictly the 51 Vita runtime object files (zero egg_vita_game objects)
+        # Use prebuilt libeggoftime_runtime.a or archive strictly the 51 Vita runtime object files
         rt_archive = stage / "lib" / "libeggoftime_runtime.a"
-        subprocess.run([ar_bin, "rcs", str(rt_archive), *[str(o) for o in runtime_objs]], check=True)
+        if prebuilt_rt.is_file():
+            shutil.copy2(prebuilt_rt, rt_archive)
+        else:
+            subprocess.run([ar_bin, "rcs", str(rt_archive), *[str(o) for o in runtime_objs]], check=True)
         subprocess.run([strip_bin, "--strip-debug", str(rt_archive)], check=True)
 
         # Audit archive to ensure zero recompiled game functions slipped in

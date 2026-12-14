@@ -109,13 +109,12 @@
           </div>
 
           <div class="download-box">
-            <span class="badge-local" style="align-self:flex-start" data-i18n="release_label">VERSIÓN ACTUAL · SINCRONIZADA CON GITHUB RELEASES</span>
-            <div id="release-status" class="release-status" data-i18n="dl_checking">Sincronizando con la última GitHub Release...</div>
+            <div id="release-status" class="release-status" data-i18n="dl_checking">Cargando última versión disponible...</div>
             <a id="download-builder-btn" class="btn btn-primary" href="https://github.com/HctrRB/egg-of-time-vita/releases" target="_blank" rel="noopener" data-i18n="dl_fallback_btn">
-              Ver Release en GitHub
+              Ver descargas en GitHub
             </a>
             <a id="source-guide-btn" class="btn btn-secondary btn-sm" href="https://github.com/HctrRB/egg-of-time-vita/blob/main/docs/VITA.md" target="_blank" rel="noopener" data-i18n="dl_source_btn">
-              Guía técnica (docs/VITA.md)
+              Guía completa paso a paso
             </a>
           </div>
         </div>
@@ -150,9 +149,15 @@
 
             <label id="steam-dropzone" class="dropzone" for="steam-input">
               <input id="steam-input" type="file" accept=".bin">
-              <strong data-i18n="steam_drop_title">Arrastra resources.bin de Steam aquí</strong>
-              <span data-i18n="steam_drop_hint">Extrae solo Localize/*/msg/ en tu navegador sin subir nada</span>
+              <strong data-i18n="steam_drop_title">Arrastra el resources.bin de tu copia de Steam</strong>
+              <span data-i18n="steam_drop_hint">Se procesa al instante en tu navegador · Cero subidas a servidores</span>
             </label>
+
+            <ol class="mini-steps">
+              <li data-i18n="steam_step_1">1. El navegador extrae solo los textos de los 9 idiomas (~2,7 MiB) en tu PC y te ofrece descargar el nuevo resources.bin.</li>
+              <li data-i18n="steam_step_2">2. Cópialo a tu Vita en ux0:data/eggoftime/resources.bin (o selecciónalo en la ventana del Vita Builder Kit para integrarlo en la VPK).</li>
+              <li data-i18n="steam_step_3">3. Dentro del juego en PS Vita, pulsa SELECT → Ajustes → Idioma y elige Español (Steam) o el idioma que prefieras.</li>
+            </ol>
 
             <div id="steam-output" class="tool-output" aria-live="polite"></div>
           </article>

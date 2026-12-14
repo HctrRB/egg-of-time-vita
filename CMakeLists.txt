@@ -25,6 +25,7 @@ set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 option(EGG_VITA_STACK_USAGE "Emit .su stack usage files on Vita" OFF)
+option(EGG_RUNTIME_LIB_ONLY "Build only static runtime + SDL3 libraries for Vita Builder Kit (no ROM needed)" OFF)
 set(EGG_VERSION "dev" CACHE STRING "Version of this build")
 
 include(FetchContent)
@@ -89,6 +90,23 @@ set(RUNTIME_SOURCES
 add_library(egg_warnings INTERFACE)
 target_compile_options(egg_warnings INTERFACE
     -Wall -Wextra -Wformat=2 -Wno-unused-parameter -fwrapv)
+
+if(EGG_RUNTIME_LIB_ONLY)
+    add_library(eggoftime_runtime STATIC ${RUNTIME_SOURCES})
+    target_compile_definitions(eggoftime_runtime PRIVATE
+        EGG_SINGLE_SCREEN=1
+        EGG_VITA=1
+        EGG_VERSION="${EGG_VERSION}")
+    target_compile_options(eggoftime_runtime PRIVATE
+        -O2 -g -DNDEBUG -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+        -ffunction-sections -fdata-sections -fno-strict-aliasing
+        $<$<BOOL:${EGG_VITA_STACK_USAGE}>:-fstack-usage>)
+    set_source_files_properties(
+        runtime/video.c runtime/spu.c runtime/vita_gxm.c runtime/hle_nitro.c
+        PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize;-DNDEBUG")
+    target_link_libraries(eggoftime_runtime PRIVATE egg_warnings SDL3::SDL3)
+    return()
+endif()
 
 add_executable(eggoftime ${RUNTIME_SOURCES})
 target_compile_definitions(eggoftime PRIVATE
