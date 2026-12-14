@@ -13,8 +13,11 @@ LiveArea packaging).
 > [!IMPORTANT]
 > **You need your own copy of the game.** Egg of Time contains no ROM, no game code, no Steam assets, and no
 > copyrighted game art. Because the recompiled game code is statically linked into the PlayStation Vita executable,
-> you must build your own `.vpk` from your own ROM dump using [VitaSDK](https://vitasdk.org/). See
-> [Building for PlayStation Vita](#building-for-playstation-vita) and [docs/VITA.md](docs/VITA.md).
+> you build your own `.vpk` locally from your own ROM dump — either with the **zero-install Windows Portable Builder**
+> (from [hctrrb.github.io/egg-of-time-vita](https://hctrrb.github.io/egg-of-time-vita/) or
+> [Releases](https://github.com/HctrRB/egg-of-time-vita/releases)), or from source using
+> [VitaSDK](https://vitasdk.org/). See [Playing on PlayStation Vita](#playing-on-playstation-vita)
+> and [docs/VITA.md](docs/VITA.md).
 
 ## Disclaimers
 
@@ -33,8 +36,8 @@ LiveArea packaging).
 
 > [!TIP]
 > **Web Hub & Browser Tools:** **[hctrrb.github.io/egg-of-time-vita](https://hctrrb.github.io/egg-of-time-vita/)** —
-> 1-click Portable Builder download (once released), client-side `.nds` ROM SHA-1 validator, and client-side Steam
-> `resources.bin` translation trimmer (nothing is ever uploaded).
+> 1-click download for the zero-install Portable Builder (`EggOfTime-Vita-Builder-v0.4-win64.zip`), client-side `.nds`
+> ROM SHA-1 validator, and client-side Steam `resources.bin` translation trimmer (nothing is ever uploaded).
 
 | Title Screen (ES, 960×544) | Millennial Fair (16:9 Widescreen) | Guardia Forest Battle (Classic UI) |
 |---|---|---|
@@ -59,6 +62,15 @@ LiveArea packaging).
 > Dump the ROM from your own cartridge. Each `.vpk` build is compiled for the specific region extracted into
 > `extract/` (`-DEGG_EXTRACT=<dir>`) and rejects mismatched or modified ROM dumps.
 
+### Quick Start — Portable Builder (Windows x64, Zero Installations)
+
+1. Download **`EggOfTime-Vita-Builder-<version>-win64.zip`** from **[hctrrb.github.io/egg-of-time-vita](https://hctrrb.github.io/egg-of-time-vita/)** or the [Releases page](https://github.com/HctrRB/egg-of-time-vita/releases) and unzip it anywhere. *(Everything is bundled inside: VitaSDK C toolchain, Python 3.12, Capstone, `dsd.exe`, precompiled Vita runtime, and SDL3 3.4.18.)*
+2. Double-click **`Build_VPK.bat`** to open the local builder interface in your browser:
+   - Choose your clean *Chrono Trigger* (`.nds`) ROM dump.
+   - *(Optional, for Spanish and 8 more languages)* Choose the `resources.bin` file from your Steam copy (or the ~2.7 MiB trimmed file from the web tool) to bundle all 9 languages inside the `.vpk`.
+   - Click **`Crear eggoftime.vpk`**.
+3. Install `eggoftime.vpk` via VitaShell and copy your ROM into folder `ux0:data/eggoftime/` named `CT.nds`.
+
 ### Installation & File Layout
 
 1. Install your compiled `eggoftime.vpk` (Title ID `EGGT00001`, extended memory `ATTRIBUTE2=12`) via VitaShell.
@@ -80,15 +92,18 @@ LiveArea packaging).
 
 System Settings supports all 9 menu languages out of the box (*System Settings > Menu language*). To also display
 in-game dialogue and menus in all 9 languages from the Steam version of *Chrono Trigger* (`de`, `en`, `es`, `fr`,
-`it`, `ja`, `ko`, `zh-Hans`, `zh-Hant`), extract **only the text localization files** (`Localize/*/msg/`) from your
-own Steam installation using `tools/pack_steam_langs.py`:
+`it`, `ja`, `ko`, `zh-Hans`, `zh-Hant`), you can either:
 
-```sh
-python3 tools/pack_steam_langs.py "<Steam>/steamapps/common/Chrono Trigger/resources.bin" resources.bin
-```
+1. **Bundle it when creating the VPK:** select your Steam `resources.bin` inside **`Build_VPK.bat`** (or pass
+   `-DEGG_VITA_STEAM_RESOURCES=...` when building with CMake), **or**
+2. **Add it afterward in your browser (no rebuild needed):** drop your Steam `resources.bin` into the Steam Trimmer at
+   **[hctrrb.github.io/egg-of-time-vita/#tools](https://hctrrb.github.io/egg-of-time-vita/#tools)** (or run
+   `python3 tools/pack_steam_langs.py "<Steam>/steamapps/common/Chrono Trigger/resources.bin" resources.bin`), then copy
+   the resulting ~2.7 MiB **`resources.bin`** file into folder **`ux0:data/eggoftime/`** on your PS Vita (next to
+   `CT.nds`).
 
-Copy the resulting compact (~2.7 MiB) `resources.bin` to `ux0:data/eggoftime/resources.bin` on your PS Vita and pick
-the desired `<Language> (Steam)` option under *System Settings > Language*.
+Then launch the game on PS Vita, press **`SELECT`** → **System Settings → Language**, and choose **`Español (Steam)`**
+or any of the 9 languages.
 
 - **Latin accented languages (`es`, `de`, `it`, `fr`):** render out of the box via built-in bitmap glyphs (`¡`, `¿`,
   `ñ`, `á`, `é`, `í`, `ó`, `ú`, `ü`, `ß`, etc.).
@@ -168,7 +183,7 @@ All controls are native to PlayStation Vita (`SceCtrlData` + Front Touchscreen) 
   returns cleanly to the Title menu with a localized notice while real-hardware freezes in Extras sub-scenes
   (Theater, Gallery, Music, Dojo, Item, Endings, Atlas) are diagnosed and fixed.
 
-## Building for PlayStation Vita
+## Building from Source (Developers / Linux / macOS)
 
 ### Prerequisites
 

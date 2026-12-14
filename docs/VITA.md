@@ -31,6 +31,9 @@ debugging, and third-party references for the **PlayStation Vita–exclusive** p
 
 - `CMakeLists.txt` requires the VitaSDK toolchain (`if(NOT VITA) message(FATAL_ERROR ...)`) and compiles strictly the
   PlayStation Vita runtime (`RUNTIME_SOURCES`) and statically linked recompiled game library (`egg_vita_game`).
+- **Runtime-only static library mode (`-DEGG_RUNTIME_LIB_ONLY=ON`):** builds only `libeggoftime_runtime.a` and
+  static `libSDL3.a` with zero ROM or recompiled game code, used by `.github/workflows/release-builder.yml` and
+  `tools/package_vita_builder.py` to produce clean Portable Builder releases.
 - All non-Vita platform modules and mods (desktop windowing/shaders, Android storage/vpad, FFmpeg cutscenes/music/sound
   mods, HD texture dumps/mods, ROM patchers, Steam PC presence/room-edges/achievements, RetroAchievements, and local
   achievements) are completely removed from the repository.
@@ -211,6 +214,20 @@ python3 tools/pack_steam_langs.py "<Steam>/steamapps/common/Chrono Trigger/resou
 ```
 
 Copy `resources.bin` to `ux0:data/eggoftime/resources.bin` on your Vita.
+
+### Automated Portable Builder & Release Pipeline
+
+- `.github/workflows/release-builder.yml`: runs on every published GitHub Release (`v*`). Builds `libeggoftime_runtime.a`
+  and `libSDL3.a` inside `vitasdk/vitasdk:latest` with `-DEGG_RUNTIME_LIB_ONLY=ON` (verifying zero game symbols via `nm`),
+  packages `EggOfTime-Vita-Builder-<tag>-win64.zip` (`tools/package_vita_builder.py --portable-win64`, bundling a
+  trimmed hard-float VitaSDK Windows x64 toolchain, embedded Python 3.12.8 + Capstone, `dsd.exe` v0.12.1, LiveArea assets,
+  recompiler scripts, and `Build_VPK.bat` / `build_vpk.py` local web UI), uploads it to the Release, and triggers
+  `.github/workflows/pages.yml` to refresh `https://hctrrb.github.io/egg-of-time-vita/`.
+- Local packaging command (from a completed `build-vita/`):
+
+  ```sh
+  python tools/package_vita_builder.py --version v0.4 --build-dir build-vita --out-dir dist-builder --portable-win64
+  ```
 
 ---
 

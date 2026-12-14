@@ -9,7 +9,6 @@ on:
       - ".github/workflows/pages.yml"
   release:
     types:
-      - published
       - edited
       - released
   workflow_dispatch:
@@ -40,26 +39,18 @@ jobs:
         with:
           ref: main
 
-      - name: Stage static site with automatic asset cache-busting
+      - name: Stage static site
         run: |
           mkdir -p _site
           cp -R web/. _site/
-          VER="${GITHUB_SHA::8}"
-          python3 - "_site/index.html" "${VER}" <<'PY'
-          import re, sys
-          path, ver = sys.argv[1], sys.argv[2]
-          html = open(path, encoding="utf-8").read()
-          html = re.sub(r'((?:href|src)="(?:css/styles\.css|js/[a-z0-9-]+\.js))"', rf'\1?v={ver}"', html)
-          open(path, "w", encoding="utf-8").write(html)
-          print("Stamped cache-busting version:", ver)
-          PY
 
-      - name: Sync latest GitHub Release metadata into _site/release.json
+      - name: Sync latest GitHub Release metadata into _site/release.json & js/release-fallback.js
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.release_tag }}
           EVENT_TAG: ${{ github.event.release.tag_name }}
+          STAMP: ${{ github.sha }}-${{ github.run_number }}
         run: |
           set -euo pipefail
           TAG="${INPUT_TAG:-${EVENT_TAG}}"
@@ -69,10 +60,11 @@ jobs:
           else
             gh api "repos/${REPO}/releases/latest" > "${RAW_JSON}" || echo "{}" > "${RAW_JSON}"
           fi
-          python3 - "${RAW_JSON}" "_site/release.json" <<'PY'
-          import json, sys
+          python3 - "${RAW_JSON}" "_site/release.json" "_site/js/release-fallback.js" "_site/index.html" "${STAMP}" <<'PY'
+          import json, re, sys
 
-          with open(sys.argv[1], encoding="utf-8") as fh:
+          raw_path, json_out, js_out, html_path, stamp = sys.argv[1:6]
+          with open(raw_path, encoding="utf-8") as fh:
               data = json.load(fh)
 
           if not isinstance(data, dict) or not data.get("tag_name"):
@@ -97,10 +89,24 @@ jobs:
                   "assets": assets,
               }
 
-          with open(sys.argv[2], "w", encoding="utf-8") as fh:
+          with open(json_out, "w", encoding="utf-8") as fh:
               json.dump(out, fh, indent=2)
               fh.write("\n")
-          print("Synced release.json:", out.get("tag_name"), "assets:", len(out.get("assets", [])))
+
+          with open(js_out, "w", encoding="utf-8") as fh:
+              fh.write("window.EGG_RELEASE_FALLBACK = ")
+              json.dump(out, fh)
+              fh.write(";\n")
+
+          short_stamp = stamp[:16]
+          html = open(html_path, encoding="utf-8").read()
+          html = re.sub(
+              r'((?:href|src)="(?:css/styles\.css|js/[a-z0-9-]+\.js))"',
+              rf'\1?v={short_stamp}"',
+              html,
+          )
+          open(html_path, "w", encoding="utf-8").write(html)
+          print("Synced release:", out.get("tag_name"), "assets:", len(out.get("assets", [])), "stamp:", short_stamp)
           PY
           rm -f "${RAW_JSON}"
 

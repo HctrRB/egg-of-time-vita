@@ -116,7 +116,13 @@
       }
     } catch (_) {}
 
-    // 2. Fallback to static release.json synced automatically by .github/workflows/pages.yml on every release.
+    // 2. Fallback to build-stamped release metadata (immune to CDN stale cache) or release.json.
+    if (window.EGG_RELEASE_FALLBACK && window.EGG_RELEASE_FALLBACK.tag_name) {
+      lastReleaseInfo = parseReleasePayload(window.EGG_RELEASE_FALLBACK);
+      renderReleaseBox();
+      return;
+    }
+
     try {
       const localRes = await fetch("release.json", { cache: "no-store" });
       if (localRes.ok) {

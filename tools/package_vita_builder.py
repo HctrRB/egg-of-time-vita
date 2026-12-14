@@ -155,6 +155,7 @@ pre{margin:0;height:240px;overflow:auto;background:#070b12;border:1px solid rgba
       <label for="out">3. Archivo VPK de salida</label>
       <div class="input-group">
         <input id="out" type="text" value="eggoftime.vpk">
+        <button class="btn-browse" type="button" onclick="pick('out')">Guardar en...</button>
       </div>
     </div>
 
@@ -510,18 +511,32 @@ def build_vpk(
 
 def native_file_dialog(kind: str) -> str:
     if os.name == "nt":
-        if kind == "rom":
-            flt = "Nintendo DS ROM (*.nds)|*.nds|All files (*.*)|*.*"
-            title = "Selecciona tu ROM de Chrono Trigger (.nds)"
+        if kind == "out":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
+                "$d = New-Object System.Windows.Forms.SaveFileDialog; "
+                "$d.Title = 'Guardar eggoftime.vpk como...'; "
+                "$d.Filter = 'PlayStation Vita VPK (*.vpk)|*.vpk|All files (*.*)|*.*'; "
+                "$d.FileName = 'eggoftime.vpk'; "
+                "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }; "
+                "$f.Dispose()"
+            )
         else:
-            flt = "Steam resources.bin (*.bin)|*.bin|All files (*.*)|*.*"
-            title = "Selecciona resources.bin de Steam (completo o recortado)"
-        ps = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
-            f"$d.Title = '{title}'; $d.Filter = '{flt}'; "
-            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
-        )
+            if kind == "rom":
+                flt = "Nintendo DS ROM (*.nds)|*.nds|All files (*.*)|*.*"
+                title = "Selecciona tu ROM de Chrono Trigger (.nds)"
+            else:
+                flt = "Steam resources.bin (*.bin)|*.bin|All files (*.*)|*.*"
+                title = "Selecciona resources.bin de Steam (completo o recortado)"
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
+                "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+                f"$d.Title = '{title}'; $d.Filter = '{flt}'; "
+                "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }; "
+                "$f.Dispose()"
+            )
         res = subprocess.run(
             ["powershell", "-NoProfile", "-STA", "-Command", ps],
             capture_output=True, text=True,
@@ -717,15 +732,30 @@ exec python3 "$(dirname "$0")/build_vpk.py" "$@"
 README_PORTABLE_WIN64 = '''Egg of Time — PlayStation Vita Portable Builder (Windows x64)
 =============================================================
 
-NO INSTALLATION REQUIRED!
+[ESPAÑOL] — SIN INSTALACIONES
+-----------------------------
+Todo lo necesario ya viene dentro de esta carpeta (VitaSDK, Python 3.12,
+Capstone, dsd.exe, motor de PS Vita, SDL3 y LiveArea). No necesitas instalar nada.
+
+1. Haz doble clic en Build_VPK.bat (se abrirá una ventana en tu navegador).
+2. Elige tu ROM limpia de Chrono Trigger (.nds):
+   - Europa (YQUP): SHA-1 a6c69d789a6f2e31b27fba950423bea3c2f30a37
+   - USA    (YQUE): SHA-1 11f9e8204e484eab42181b210c9f214584be75bf
+   - Japón  (YQUJ): SHA-1 afc91a3f1f6c1bd02845b76416239e4dabfae19f
+   (Opcional para Español y 8 idiomas más: elige también el archivo resources.bin
+   de tu copia de Steam, completo o recortado, para integrarlo en la VPK.)
+3. Pulsa "Crear eggoftime.vpk" y espera a que termine.
+4. Instala eggoftime.vpk con VitaShell y copia tu ROM dentro de la carpeta
+   ux0:data/eggoftime/ con el nombre CT.nds.
+
+[ENGLISH] — NO INSTALLATION REQUIRED
+------------------------------------
 Everything needed to build eggoftime.vpk (VitaSDK C toolchain, Python 3.12,
 Capstone, ds-decomp v0.12.1, precompiled Vita runtime, SDL3 3.4.18, and
 LiveArea assets) is already bundled inside this folder.
 
 No copyrighted game code, ROMs, or Steam data are included.
 
-How to build eggoftime.vpk (3 steps)
-------------------------------------
 1. Double-click Build_VPK.bat (opens the local builder in your web browser).
 2. Pick your unmodified Chrono Trigger (Nintendo DS) .nds ROM dump:
    - Europe (YQUP): SHA-1 a6c69d789a6f2e31b27fba950423bea3c2f30a37
@@ -734,17 +764,9 @@ How to build eggoftime.vpk (3 steps)
    (Optional for Spanish + 8 more languages: pick your Steam copy's
    resources.bin — either full or web-trimmed — to embed all 9 languages.)
 3. Click "Crear eggoftime.vpk" and wait for it to finish.
-
-Install on PS Vita
-------------------
-1. Install eggoftime.vpk via VitaShell.
-2. Create folder ux0:data/eggoftime/ and copy your ROM inside it named CT.nds.
-3. Launch Egg of Time. For Spanish, press SELECT -> System Settings -> Language -> Español (Steam).
-
-CLI / Drag-and-drop
--------------------
-You can also drag CT.nds onto Build_VPK.bat, or run:
-  Build_VPK.bat "path\\to\\CT.nds" --steam-resources "path\\to\\resources.bin"
+4. Install eggoftime.vpk via VitaShell, then create folder ux0:data/eggoftime/
+   and copy your ROM inside it named CT.nds.
+   For Spanish, press SELECT -> System Settings -> Language -> Español (Steam).
 '''
 
 THIRD_PARTY_NOTICES = '''Bundled Open-Source Tools (Windows Portable Builder)
