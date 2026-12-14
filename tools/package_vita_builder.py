@@ -284,19 +284,30 @@ def build_vpk(
         str(sfo_path),
     ], log_fn=log)
 
-    sce_sys = kit_dir / "sce_sys"
+    # Stage sce_sys inside work_dir and invoke vita-pack-vpk with short relative paths
+    # (vita-pack-vpk.exe can segfault on long absolute Windows paths or missing parent dirs).
+    work_sce_sys = work_dir / "sce_sys"
+    if work_sce_sys.exists():
+        shutil.rmtree(work_sce_sys)
+    shutil.copytree(kit_dir / "sce_sys", work_sce_sys)
+
+    work_vpk = work_dir / "eggoftime.vpk"
     pack_cmd = [
         tool_path(vitasdk_bin, "vita-pack-vpk"),
-        "-a", f"{sce_sys / 'icon0.png'}=sce_sys/icon0.png",
-        "-a", f"{sce_sys / 'pic0.png'}=sce_sys/pic0.png",
-        "-a", f"{sce_sys / 'livearea' / 'contents' / 'bg0.png'}=sce_sys/livearea/contents/bg0.png",
-        "-a", f"{sce_sys / 'livearea' / 'contents' / 'startup.png'}=sce_sys/livearea/contents/startup.png",
-        "-a", f"{sce_sys / 'livearea' / 'contents' / 'template.xml'}=sce_sys/livearea/contents/template.xml",
+        "-a", "sce_sys/icon0.png=sce_sys/icon0.png",
+        "-a", "sce_sys/pic0.png=sce_sys/pic0.png",
+        "-a", "sce_sys/livearea/contents/bg0.png=sce_sys/livearea/contents/bg0.png",
+        "-a", "sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png",
+        "-a", "sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml",
     ]
     if bundled_steam is not None:
-        pack_cmd.extend(["-a", f"{bundled_steam}=resources.bin"])
-    pack_cmd.extend(["-s", str(sfo_path), "-b", str(self_path), str(out_vpk)])
-    run_cmd(pack_cmd, log_fn=log)
+        pack_cmd.extend(["-a", "resources.bin=resources.bin"])
+    pack_cmd.extend(["-s", "param.sfo", "-b", "eggoftime.self", "eggoftime.vpk"])
+    run_cmd(pack_cmd, cwd=work_dir, log_fn=log)
+
+    out_vpk.parent.mkdir(parents=True, exist_ok=True)
+    if work_vpk.resolve() != out_vpk.resolve():
+        shutil.copy2(work_vpk, out_vpk)
 
     elapsed = time.time() - t0
     log(f"\nSUCCESS: Built {out_vpk} ({out_vpk.stat().st_size:,} bytes) in {elapsed:.1f}s")
