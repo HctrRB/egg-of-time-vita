@@ -90,8 +90,14 @@
           <div>
             <h3 data-i18n="portable_title">Portable VPK Builder (Sin instalar nada)</h3>
             <p data-i18n="portable_desc">
-              Descarga el paquete portable con runtime Vita + SDL3 precompilados y toolchain mínima. Solo descomprime, arrastra tu CT.nds y obtén tu eggoftime.vpk compilada con GCC -O2 real en menos de un minuto.
+              Descarga este paquete (ya incluye el motor de PS Vita, SDL3 y los gráficos de LiveArea compilados) y sigue los 4 pasos. Necesitas tener en tu PC:
             </p>
+            <div class="req-chips">
+              <a class="req-chip" href="https://vitasdk.org/" target="_blank" rel="noopener" data-i18n="req_vitasdk">VitaSDK</a>
+              <a class="req-chip" href="https://www.python.org/downloads/" target="_blank" rel="noopener" data-i18n="req_python">Python 3 (y ejecutar pip install capstone)</a>
+              <a class="req-chip" href="https://github.com/AetiasHax/ds-decomp/releases" target="_blank" rel="noopener" data-i18n="req_dsd">dsd v0.12.1</a>
+              <span class="req-chip req-chip-static" data-i18n="req_rom">Tu ROM limpia de Chrono Trigger (.nds)</span>
+            </div>
             <div class="steps-inline">
               <div class="step-chip">
                 <strong data-i18n="step1_label">Paso 1</strong>

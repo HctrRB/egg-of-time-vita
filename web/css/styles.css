@@ -424,6 +424,29 @@ section {
   font-size: 0.95rem;
 }
 
+.req-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.9rem;
+}
+
+.req-chip {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--gold-bright);
+  background: rgba(228, 184, 94, 0.1);
+  border: 1px solid rgba(228, 184, 94, 0.34);
+  border-radius: 999px;
+  padding: 0.24rem 0.68rem;
+}
+
+.req-chip-static {
+  color: #d6dfee;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
 .steps-inline {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

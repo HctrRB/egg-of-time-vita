@@ -238,8 +238,8 @@
           <li>${currentLang === "es" ? "Tamaño final" : "Output size"}: <code>${formatBytes(result.totalBytes)}</code> (${result.totalBytes.toLocaleString()} B)</li>
           <li>${
             currentLang === "es"
-              ? "Destino en Vita: <code>ux0:data/eggoftime/resources.bin</code>"
-              : "Vita destination: <code>ux0:data/eggoftime/resources.bin</code>"
+              ? "Qué hacer ahora: copia el archivo <code>resources.bin</code> descargado dentro de la carpeta <code>ux0:data/eggoftime/</code> de tu PS Vita (junto a <code>CT.nds</code>), o selecciónalo en <code>Build_VPK.bat</code>."
+              : "Next step: copy the downloaded <code>resources.bin</code> file into folder <code>ux0:data/eggoftime/</code> on your PS Vita (next to <code>CT.nds</code>), or select it inside <code>Build_VPK.bat</code>."
           }</li>
         </ul>
         <div style="margin-top:0.75rem">
