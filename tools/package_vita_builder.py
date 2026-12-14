@@ -452,6 +452,7 @@ def build_vpk(
     link_cmd = [
         gcc, "-Wl,-q", "-O2", "-DNDEBUG",
         "-Wl,-z,nocopyreloc", "-Wl,--gc-sections",
+        "-Wl,--section-start=.init_array=0x82030000",
         "-u", "main",
         "-o", str(elf_path),
         "-Wl,--start-group",
