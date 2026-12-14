@@ -55,6 +55,7 @@
     if (!data || !data.tag_name) return { asset: null, tag: null, htmlUrl: RELEASES_URL };
     const assets = Array.isArray(data.assets) ? data.assets : [];
     const builderAsset =
+      assets.find((a) => /builder.*win64\.zip$/i.test(a.name)) ||
       assets.find((a) => /builder.*\.(zip|7z|tar\.gz)$/i.test(a.name)) ||
       assets.find((a) => /\.zip$/i.test(a.name)) ||
       null;

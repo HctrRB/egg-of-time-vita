@@ -1,4 +1,4 @@
-name: Build & Attach Vita Builder Kit to Release
+name: Build & Attach Portable Vita Builder to Release
 
 on:
   release:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to build and attach EggOfTime-Vita-Builder-<tag>.zip to (defaults to latest)"
+        description: "Release tag to build and attach EggOfTime-Vita-Builder-<tag>-win64.zip to (defaults to latest)"
         required: false
         type: string
 
@@ -20,13 +20,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-kit:
+  build-runtime:
     if: >
       github.event_name != 'release' ||
       (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-latest
     container:
       image: vitasdk/vitasdk:latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Resolve target release tag
         id: tag
@@ -60,6 +62,7 @@ jobs:
 
       - name: Build Vita runtime & SDL3 static libraries (no ROM needed)
         run: |
+          set -eu
           GEN="Unix Makefiles"
           if command -v ninja >/dev/null 2>&1; then GEN="Ninja"; fi
           cmake -S . -B build-kit -G "${GEN}" \
@@ -67,64 +70,69 @@ jobs:
             -DEGG_RUNTIME_LIB_ONLY=ON \
             -DEGG_VERSION="${{ steps.tag.outputs.tag }}"
           cmake --build build-kit -j "$(nproc)"
+          arm-vita-eabi-strip --strip-debug build-kit/libeggoftime_runtime.a build-kit/_deps/sdl3-build/libSDL3.a
+          if arm-vita-eabi-nm --defined-only build-kit/libeggoftime_runtime.a | grep -Eq '\bfunc_(main|itcm|ov[0-9]{3})_[0-9a-f]{8}\b'; then
+            echo "ABORT: Recompiled game symbols found in libeggoftime_runtime.a!"
+            exit 1
+          fi
 
-      - name: Package clean Vita Builder Kit (.zip + SHA256SUMS.txt)
-        run: |
-          python3 tools/package_vita_builder.py \
-            --version "${{ steps.tag.outputs.tag }}" \
-            --build-dir build-kit \
-            --out-dir dist-builder
-          ls -lh dist-builder
-
-      - name: Upload kit artifact for release job
+      - name: Upload precompiled Vita static libraries
         uses: actions/upload-artifact@v4
         with:
-          name: vita-builder-kit
-          path: dist-builder/
+          name: vita-runtime-libs
+          path: |
+            build-kit/libeggoftime_runtime.a
+            build-kit/_deps/sdl3-build/libSDL3.a
           retention-days: 1
 
-  attach-and-sync:
-    needs: build-kit
+  package-and-release:
+    needs: build-runtime
     runs-on: ubuntu-latest
     steps:
-      - name: Download kit artifact
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-runtime.outputs.tag }}
+
+      - name: Download precompiled Vita static libraries
         uses: actions/download-artifact@v4
         with:
-          name: vita-builder-kit
-          path: dist-builder
+          name: vita-runtime-libs
+          path: build-kit
 
-      - name: Resolve release tag
-        id: tag
+      - name: Package zero-install Windows x64 Portable Builder (.zip + SHA256SUMS.txt)
+        env:
+          TAG: ${{ needs.build-runtime.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 tools/package_vita_builder.py \
+            --version "${TAG}" \
+            --build-dir build-kit \
+            --out-dir dist-builder \
+            --portable-win64 \
+            --skip-strip
+          ls -lh dist-builder
+          cat dist-builder/SHA256SUMS.txt
+
+      - name: Attach Portable Builder to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          INPUT_TAG: ${{ inputs.release_tag }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.build-runtime.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-${EVENT_TAG}}"
-          if [[ -z "${TAG}" ]]; then
-            TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name')"
-          fi
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-
-      - name: Attach Builder Kit to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          set -euo pipefail
+          # Remove legacy non-portable zip if present so users only see the zero-install portable zip
+          gh release delete-asset "${TAG}" "EggOfTime-Vita-Builder-${TAG}.zip" --repo "${REPO}" -y 2>/dev/null || true
           gh release upload "${TAG}" \
-            "dist-builder/EggOfTime-Vita-Builder-${TAG}.zip" \
+            "dist-builder/EggOfTime-Vita-Builder-${TAG}-win64.zip" \
             "dist-builder/SHA256SUMS.txt" \
             --repo "${REPO}" \
             --clobber
 
-      - name: Trigger GitHub Pages refresh with new Release assets
+      - name: Refresh GitHub Pages with new Release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ needs.build-runtime.outputs.tag }}
         run: |
           gh workflow run pages.yml --repo "${REPO}" --ref main -f release_tag="${TAG}"

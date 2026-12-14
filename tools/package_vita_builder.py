@@ -1,53 +1,76 @@
 #!/usr/bin/env python3
-"""Packages a clean, zero-game-code PlayStation Vita Builder Kit (.zip).
+"""Packages a clean, zero-game-code PlayStation Vita Portable Builder (.zip).
 
-The resulting archive contains ONLY open-source/MIT runtime archives (libeggoftime_runtime.a,
-libSDL3.a), runtime headers, recompiler scripts, ROM address configs (no game code/data),
-LiveArea assets, and a 1-click VPK builder script (build_vpk.py / Build_VPK.bat / build_vpk.sh).
+In --portable-win64 mode, bundles a 100% self-contained Windows x64 toolchain:
+- Precompiled Vita runtime (libeggoftime_runtime.a) + static SDL3 3.4.18 (libSDL3.a)
+- Runtime headers, recompiler scripts, ROM symbol/reloc configs, LiveArea assets
+- Trimmed hard-float VitaSDK Windows x64 (C compiler, linker, SCE stubs, vita-* tools)
+- Embedded Python 3.12 (win_amd64) + Capstone wheel
+- ds-decomp (dsd v0.12.1) Windows binary
+- Local browser GUI + CLI drag-and-drop (Build_VPK.bat / build_vpk.py)
+
+Zero ROMs, zero recompiled game code, and zero copyrighted Steam assets are included.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import re
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
+import urllib.request
 import zipfile
 
-SCE_STUBS = [
-    "-lSceGxm_stub",
-    "-lSceDisplay_stub",
-    "-lSceKernelDmacMgr_stub",
-    "-lScePower_stub",
-    "-lSceCommonDialog_stub",
-    "-lSceCtrl_stub",
-    "-lSceTouch_stub",
-    "-lSceAudio_stub",
-    "-lSceAudioIn_stub",
-    "-lm",
-]
+DSD_WIN_URL = "https://github.com/AetiasHax/ds-decomp/releases/download/v0.12.1/dsd-windows-x86_64.exe"
+PY_EMBED_URL = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
+VITASDK_WIN_FALLBACK_URL = (
+    "https://github.com/vitasdk/autobuilds/releases/download/"
+    "sdk-snapshot-20261213.1005.1/vitasdk-x86_64-w64-mingw32-2026-12-13_17-30-20.tar.bz2"
+)
+
+VITASDK_KEEP_BINS = {
+    "arm-vita-eabi-gcc.exe",
+    "arm-vita-eabi-ld.exe",
+    "arm-vita-eabi-as.exe",
+    "arm-vita-eabi-ar.exe",
+    "arm-vita-eabi-ranlib.exe",
+    "arm-vita-eabi-strip.exe",
+    "arm-vita-eabi-objcopy.exe",
+    "vita-elf-create.exe",
+    "vita-make-fself.exe",
+    "vita-mksfoex.exe",
+    "vita-pack-vpk.exe",
+}
 
 BUILD_VPK_PY = r'''#!/usr/bin/env python3
-"""Egg of Time — PlayStation Vita 1-Click VPK Builder.
+"""Egg of Time — PlayStation Vita Zero-Install VPK Builder.
 
-Builds eggoftime.vpk from your own unmodified Chrono Trigger (Nintendo DS) ROM dump
-using the precompiled Vita runtime + SDL3 included in this kit (no CMake/Ninja/SDL3 build needed).
+Double-click Build_VPK.bat to open the local builder interface in your browser,
+or drag-and-drop your CT.nds ROM onto Build_VPK.bat for direct CLI mode.
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
 import hashlib
+import http.server
+import json
 import os
 import pathlib
 import shutil
+import socketserver
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import webbrowser
 
 KNOWN_ROMS = {
     "a6c69d789a6f2e31b27fba950423bea3c2f30a37": ("Europe", "YQUP"),
@@ -68,9 +91,156 @@ SCE_STUBS = [
     "-lm",
 ]
 
+LOCAL_UI_HTML = r"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Egg of Time — PS Vita VPK Builder</title>
+<style>
+:root{--bg:#090d16;--card:#131c2e;--border:rgba(228,184,94,.3);--gold:#f3cb74;--teal:#2ec4d6;--text:#eef2f9;--muted:#9aa7bd;--ok:#3cd07d;--err:#ef6461}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse 80% 40% at 50% -10%,rgba(46,196,214,.14),transparent 65%),var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px 16px}
+.wrap{max-width:780px;margin:0 auto}
+h1{margin:0 0 6px;color:var(--gold);font-size:1.65rem}
+.sub{margin:0 0 18px;color:var(--muted);font-size:.93rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:14px}
+.row{margin-bottom:14px}
+.row:last-child{margin-bottom:0}
+label{display:block;font-weight:700;font-size:.9rem;margin-bottom:6px;color:#fff5dd}
+.hint{font-size:.81rem;color:var(--muted);margin-top:5px}
+.input-group{display:flex;gap:8px}
+input[type=text]{flex:1;background:#090e18;border:1px solid rgba(255,255,255,.14);border-radius:9px;padding:10px 12px;color:var(--text);font-family:Consolas,monospace;font-size:.86rem}
+button{border:0;border-radius:9px;padding:10px 15px;font-weight:700;font-size:.88rem;cursor:pointer}
+.btn-browse{background:#21304f;color:var(--text)}
+.btn-browse:hover{background:#2a3d64}
+.btn-build{background:linear-gradient(135deg,#f7d688,#e4b85e);color:#141008;font-size:.98rem;padding:12px 22px;width:100%}
+.btn-build:disabled{opacity:.5;cursor:not-allowed}
+.btn-open{background:linear-gradient(135deg,#3fd7e8,#24a9ba);color:#06171b;margin-top:10px;display:none}
+.status{font-size:.88rem;font-weight:600;margin-bottom:8px;color:var(--teal)}
+.status.ok{color:var(--ok)}
+.status.err{color:var(--err)}
+.bar{height:9px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:12px}
+.fill{height:100%;width:0%;background:linear-gradient(90deg,var(--teal),var(--gold));transition:width .2s}
+pre{margin:0;height:240px;overflow:auto;background:#070b12;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:12px;font-family:Consolas,monospace;font-size:.8rem;line-height:1.45;color:#cfd9ea;white-space:pre-wrap}
+.badge{display:inline-block;font-size:.75rem;padding:3px 9px;border-radius:999px;background:rgba(60,208,125,.14);border:1px solid rgba(60,208,125,.4);color:var(--ok);margin-bottom:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="badge">100% Portable · Sin instalar VitaSDK, Python ni dsd</span>
+  <h1>Egg of Time — PlayStation Vita Builder</h1>
+  <p class="sub">Crea tu <code>eggoftime.vpk</code> desde tu copia de Chrono Trigger (Nintendo DS). Todo ocurre en tu PC.</p>
 
-def find_vitasdk_bin() -> pathlib.Path:
-    candidates = []
+  <div class="card">
+    <div class="row">
+      <label for="rom">1. ROM de Chrono Trigger DS (.nds) — obligatoria</label>
+      <div class="input-group">
+        <input id="rom" type="text" placeholder="Selecciona tu archivo CT.nds (Europa YQUP, USA YQUE o Japón YQUJ)">
+        <button class="btn-browse" type="button" onclick="pick('rom')">Elegir .nds...</button>
+      </div>
+      <div id="rom-info" class="hint">Sin seleccionar.</div>
+    </div>
+
+    <div class="row">
+      <label for="steam">2. Traducciones de Steam (resources.bin) — opcional (para Español y 8 idiomas más)</label>
+      <div class="input-group">
+        <input id="steam" type="text" placeholder="Opcional: ...\steamapps\common\Chrono Trigger\resources.bin (o el recortado de la web)">
+        <button class="btn-browse" type="button" onclick="pick('steam')">Elegir .bin...</button>
+      </div>
+      <div class="hint">Puedes seleccionar el <code>resources.bin</code> completo de tu instalación de Steam o el recortado (~2,7 MiB). El builder extrae solo los 9 idiomas y los mete dentro de la VPK.</div>
+    </div>
+
+    <div class="row">
+      <label for="out">3. Archivo VPK de salida</label>
+      <div class="input-group">
+        <input id="out" type="text" value="eggoftime.vpk">
+      </div>
+    </div>
+
+    <div class="row">
+      <button id="build-btn" class="btn-build" type="button" onclick="startBuild()">Crear eggoftime.vpk</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="status" class="status">Listo para compilar.</div>
+    <div class="bar"><div id="fill" class="fill"></div></div>
+    <pre id="log">Esperando selección de ROM...</pre>
+    <button id="open-btn" class="btn-open" type="button" onclick="openFolder()">Abrir carpeta con eggoftime.vpk</button>
+  </div>
+</div>
+
+<script>
+let pollTimer = null;
+
+async function pick(kind) {
+  const res = await fetch('/api/pick?kind=' + encodeURIComponent(kind));
+  const data = await res.json();
+  if (!data.path) return;
+  document.getElementById(kind).value = data.path;
+  if (kind === 'rom') {
+    const info = document.getElementById('rom-info');
+    info.textContent = data.rom_info || data.path;
+  }
+}
+
+async function startBuild() {
+  const rom = document.getElementById('rom').value.trim();
+  const steam = document.getElementById('steam').value.trim();
+  const out = document.getElementById('out').value.trim() || 'eggoftime.vpk';
+  if (!rom) {
+    alert('Selecciona primero tu archivo ROM (.nds).');
+    return;
+  }
+  document.getElementById('build-btn').disabled = true;
+  document.getElementById('open-btn').style.display = 'none';
+  const res = await fetch('/api/build', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({rom, steam, out})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    alert(data.error || 'No se pudo iniciar la compilación.');
+    document.getElementById('build-btn').disabled = false;
+    return;
+  }
+  pollStatus();
+}
+
+async function pollStatus() {
+  const res = await fetch('/api/status');
+  const s = await res.json();
+  const st = document.getElementById('status');
+  st.textContent = s.message;
+  st.className = 'status' + (s.state === 'done' ? ' ok' : s.state === 'error' ? ' err' : '');
+  document.getElementById('fill').style.width = s.progress + '%';
+  const log = document.getElementById('log');
+  log.textContent = s.logs.join('\n');
+  log.scrollTop = log.scrollHeight;
+  if (s.state === 'running') {
+    pollTimer = setTimeout(pollStatus, 600);
+  } else {
+    document.getElementById('build-btn').disabled = false;
+    if (s.state === 'done') {
+      document.getElementById('open-btn').style.display = 'inline-block';
+    }
+  }
+}
+
+async function openFolder() {
+  await fetch('/api/open-output', {method: 'POST'});
+}
+</script>
+</body>
+</html>
+"""
+
+
+def find_vitasdk_bin(kit_dir: pathlib.Path) -> pathlib.Path:
+    ext = ".exe" if os.name == "nt" else ""
+    candidates = [kit_dir / "vitasdk" / "bin"]
     if os.environ.get("VITASDK"):
         candidates.append(pathlib.Path(os.environ["VITASDK"]) / "bin")
     candidates.extend([
@@ -79,20 +249,19 @@ def find_vitasdk_bin() -> pathlib.Path:
         pathlib.Path.home() / "vitasdk" / "bin",
     ])
     for cand in candidates:
-        gcc = cand / ("arm-vita-eabi-gcc.exe" if os.name == "nt" else "arm-vita-eabi-gcc")
-        if gcc.is_file():
+        if (cand / f"arm-vita-eabi-gcc{ext}").is_file():
             return cand
     found = shutil.which("arm-vita-eabi-gcc")
     if found:
         return pathlib.Path(found).parent
     raise RuntimeError(
-        "VitaSDK not found. Install VitaSDK (https://vitasdk.org/) and set VITASDK in your environment."
+        "VitaSDK not found inside kit (vitasdk/bin) or system PATH."
     )
 
 
 def find_dsd(kit_dir: pathlib.Path) -> pathlib.Path:
     names = ["dsd.exe", "dsd"] if os.name == "nt" else ["dsd"]
-    for base in [kit_dir, kit_dir / "tools" / "dsd"]:
+    for base in [kit_dir / "tools" / "dsd", kit_dir]:
         for name in names:
             p = base / name
             if p.is_file():
@@ -101,9 +270,7 @@ def find_dsd(kit_dir: pathlib.Path) -> pathlib.Path:
     if found:
         return pathlib.Path(found)
     raise RuntimeError(
-        "ds-decomp (dsd v0.12.1) not found.\n"
-        "Download dsd v0.12.1 from https://github.com/AetiasHax/ds-decomp/releases\n"
-        "and place dsd.exe (or dsd) in this folder or on your PATH."
+        "ds-decomp (dsd v0.12.1) not found inside kit (tools/dsd/dsd.exe) or PATH."
     )
 
 
@@ -118,10 +285,11 @@ def sha1_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd(cmd: list[str], cwd: pathlib.Path | None = None, log_fn=None) -> None:
+def run_cmd(cmd: list[str], cwd: pathlib.Path | None = None, env: dict[str, str] | None = None, log_fn=None) -> None:
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -149,6 +317,7 @@ def build_vpk(
     jobs: int,
     steam_resources: pathlib.Path | None = None,
     log_fn=None,
+    progress_fn=None,
 ) -> pathlib.Path:
     def log(msg: str) -> None:
         if log_fn:
@@ -156,15 +325,21 @@ def build_vpk(
         else:
             print(msg, flush=True)
 
+    def prog(pct: int, msg: str) -> None:
+        if progress_fn:
+            progress_fn(pct, msg)
+
     t0 = time.time()
     kit_dir = pathlib.Path(__file__).resolve().parent
     rom_path = rom_path.resolve()
-    out_vpk = out_vpk.resolve()
+    if not out_vpk.is_absolute():
+        out_vpk = (kit_dir / out_vpk).resolve()
     work_dir = work_dir.resolve()
 
     if not rom_path.is_file():
         raise RuntimeError(f"ROM file not found: {rom_path}")
 
+    prog(3, "Comprobando ROM SHA-1...")
     log(f"[1/6] Checking ROM SHA-1: {rom_path.name} ...")
     digest = sha1_file(rom_path)
     if digest not in KNOWN_ROMS:
@@ -178,8 +353,13 @@ def build_vpk(
     region, code = KNOWN_ROMS[digest]
     log(f"      Verified {region} ({code}) ROM.")
 
-    vitasdk_bin = find_vitasdk_bin()
+    vitasdk_bin = find_vitasdk_bin(kit_dir)
+    vitasdk_root = vitasdk_bin.parent
     dsd_bin = find_dsd(kit_dir)
+
+    tool_env = os.environ.copy()
+    tool_env["VITASDK"] = str(vitasdk_root)
+    tool_env["PATH"] = str(vitasdk_bin) + os.pathsep + tool_env.get("PATH", "")
 
     extract_dir = work_dir / f"extract-{code.lower()}"
     gen_dir = work_dir / "gen"
@@ -192,6 +372,7 @@ def build_vpk(
         steam_resources = steam_resources.resolve()
         if not steam_resources.is_file():
             raise RuntimeError(f"Steam resources.bin not found: {steam_resources}")
+        prog(8, "Preparando traducciones de Steam (9 idiomas)...")
         trimmed_out = work_dir / "resources.bin"
         log(f"[Steam] Preparing 9-language text pack from {steam_resources.name} ...")
         sys.path.insert(0, str(kit_dir / "tools"))
@@ -200,20 +381,23 @@ def build_vpk(
         log(f"      Ready: {cnt} files ({', '.join(langs)}) -> {total_b:,} bytes")
         bundled_steam = trimmed_out
 
+    prog(14, "Extrayendo código ARM9 de la ROM...")
     log(f"[2/6] Extracting ROM with {dsd_bin.name} ...")
     if not (extract_dir / "config.yaml").is_file():
-        run_cmd([str(dsd_bin), "rom", "extract", "--rom", str(rom_path), "--output-path", str(extract_dir)], log_fn=log)
+        run_cmd([str(dsd_bin), "rom", "extract", "--rom", str(rom_path), "--output-path", str(extract_dir)], env=tool_env, log_fn=log)
     else:
         log("      Reusing existing extraction.")
 
+    prog(22, "Traduciendo funciones ARM/Thumb a C...")
     log("[3/6] Translating ARM9/Thumb functions to C ...")
+    # Avoid -I so embedded Python's python312._pth site-packages (capstone) stays active
     run_cmd([
-        sys.executable, "-I",
+        sys.executable,
         str(kit_dir / "tools" / "recomp" / "recomp.py"),
         str(kit_dir),
         str(gen_dir),
         "--extract", str(extract_dir),
-    ], log_fn=log)
+    ], env=tool_env, log_fn=log)
 
     gen_sources = sorted(gen_dir.glob("*.c"), key=lambda p: p.stat().st_size, reverse=True)
     if not gen_sources:
@@ -229,6 +413,7 @@ def build_vpk(
         f"-I{include_dir}", f"-I{gen_dir}",
     ]
 
+    prog(26, f"Compilando {len(gen_sources)} archivos C en paralelo ({jobs} hilos)...")
     log(f"[4/6] Compiling {len(gen_sources)} generated C files ({jobs} parallel jobs) ...")
     obj_files: list[pathlib.Path] = []
     tasks: list[tuple[pathlib.Path, pathlib.Path]] = []
@@ -239,7 +424,7 @@ def build_vpk(
 
     def compile_one(pair: tuple[pathlib.Path, pathlib.Path]) -> None:
         src, obj = pair
-        res = subprocess.run([gcc, *cflags, "-c", str(src), "-o", str(obj)], capture_output=True, text=True)
+        res = subprocess.run([gcc, *cflags, "-c", str(src), "-o", str(obj)], env=tool_env, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"Failed to compile {src.name}:\n{res.stderr}")
 
@@ -249,9 +434,12 @@ def build_vpk(
         for fut in concurrent.futures.as_completed(futs):
             fut.result()
             done_count += 1
+            pct = 26 + int((done_count / len(tasks)) * 60)
+            prog(pct, f"Compilando código del juego ({done_count}/{len(tasks)})...")
             if done_count % 5 == 0 or done_count == len(tasks):
                 log(f"      Compiled {done_count}/{len(tasks)}")
 
+    prog(88, "Enlazando con el runtime de PS Vita y SDL3...")
     log("[5/6] Linking with precompiled Vita runtime + SDL3 ...")
     elf_path = work_dir / "eggoftime.elf"
     velf_path = work_dir / "eggoftime.velf"
@@ -270,11 +458,12 @@ def build_vpk(
         "-Wl,--end-group",
         *SCE_STUBS,
     ]
-    run_cmd(link_cmd, log_fn=log)
+    run_cmd(link_cmd, env=tool_env, log_fn=log)
 
+    prog(94, "Empaquetando eggoftime.vpk (EGGT00001)...")
     log("[6/6] Packaging PlayStation Vita VPK (EGGT00001) ...")
-    run_cmd([tool_path(vitasdk_bin, "vita-elf-create"), str(elf_path), str(velf_path)], log_fn=log)
-    run_cmd([tool_path(vitasdk_bin, "vita-make-fself"), "-c", "-s", str(velf_path), str(self_path)], log_fn=log)
+    run_cmd([tool_path(vitasdk_bin, "vita-elf-create"), str(elf_path), str(velf_path)], env=tool_env, log_fn=log)
+    run_cmd([tool_path(vitasdk_bin, "vita-make-fself"), "-c", "-s", str(velf_path), str(self_path)], env=tool_env, log_fn=log)
     run_cmd([
         tool_path(vitasdk_bin, "vita-mksfoex"),
         "-d", "ATTRIBUTE2=12",
@@ -282,10 +471,8 @@ def build_vpk(
         "-s", "TITLE_ID=EGGT00001",
         "Egg of Time",
         str(sfo_path),
-    ], log_fn=log)
+    ], env=tool_env, log_fn=log)
 
-    # Stage sce_sys inside work_dir and invoke vita-pack-vpk with short relative paths
-    # (vita-pack-vpk.exe can segfault on long absolute Windows paths or missing parent dirs).
     work_sce_sys = work_dir / "sce_sys"
     if work_sce_sys.exists():
         shutil.rmtree(work_sce_sys)
@@ -303,156 +490,182 @@ def build_vpk(
     if bundled_steam is not None:
         pack_cmd.extend(["-a", "resources.bin=resources.bin"])
     pack_cmd.extend(["-s", "param.sfo", "-b", "eggoftime.self", "eggoftime.vpk"])
-    run_cmd(pack_cmd, cwd=work_dir, log_fn=log)
+    run_cmd(pack_cmd, cwd=work_dir, env=tool_env, log_fn=log)
 
     out_vpk.parent.mkdir(parents=True, exist_ok=True)
     if work_vpk.resolve() != out_vpk.resolve():
         shutil.copy2(work_vpk, out_vpk)
 
     elapsed = time.time() - t0
+    prog(100, f"¡Listo! {out_vpk.name} creado ({out_vpk.stat().st_size:,} bytes) en {elapsed:.1f}s")
     log(f"\nSUCCESS: Built {out_vpk} ({out_vpk.stat().st_size:,} bytes) in {elapsed:.1f}s")
     log("Next steps on PS Vita:")
     log(f"  1. Install {out_vpk.name} via VitaShell.")
-    log("  2. Copy your CT.nds dump to ux0:data/eggoftime/CT.nds.")
+    log("  2. Copy your CT.nds dump into folder ux0:data/eggoftime/ named CT.nds.")
     if bundled_steam is not None:
         log("  3. Steam translations (9 languages) are bundled inside the VPK.")
         log("     In-game: press SELECT -> System Settings -> Language -> Español (Steam).")
-    else:
-        log("  3. Optional: copy a trimmed Steam resources.bin to ux0:data/eggoftime/resources.bin for 9 languages.")
     return out_vpk
 
 
-def launch_gui() -> int:
-    try:
-        import tkinter as tk
-        from tkinter import filedialog, messagebox, scrolledtext
-    except Exception:
-        print("Usage: python build_vpk.py <path/to/CT.nds> [--steam-resources <path/to/resources.bin>]", file=sys.stderr)
-        return 2
+def native_file_dialog(kind: str) -> str:
+    if os.name == "nt":
+        if kind == "rom":
+            flt = "Nintendo DS ROM (*.nds)|*.nds|All files (*.*)|*.*"
+            title = "Selecciona tu ROM de Chrono Trigger (.nds)"
+        else:
+            flt = "Steam resources.bin (*.bin)|*.bin|All files (*.*)|*.*"
+            title = "Selecciona resources.bin de Steam (completo o recortado)"
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            f"$d.Title = '{title}'; $d.Filter = '{flt}'; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            capture_output=True, text=True,
+        )
+        return res.stdout.strip()
+    return ""
 
+
+def launch_web_ui() -> int:
     kit_dir = pathlib.Path(__file__).resolve().parent
-    root = tk.Tk()
-    root.title("Egg of Time — PlayStation Vita VPK Builder")
-    root.geometry("700x520")
-    root.minsize(640, 480)
-    root.configure(bg="#0d1321")
+    state = {
+        "state": "idle",
+        "progress": 0,
+        "message": "Listo para compilar.",
+        "logs": ["Esperando selección de ROM..."],
+        "output_path": str(kit_dir / "eggoftime.vpk"),
+    }
+    lock = threading.Lock()
 
-    fg = "#eef2f9"
-    muted = "#9aa7bd"
-    gold = "#f2cb72"
-    card = "#141d30"
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            pass
 
-    rom_var = tk.StringVar()
-    steam_var = tk.StringVar()
-    out_var = tk.StringVar(value=str(kit_dir / "eggoftime.vpk"))
-    status_var = tk.StringVar(value="Select your unmodified Chrono Trigger (.nds) ROM to begin.")
+        def _send_json(self, obj: dict, code: int = 200) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
 
-    tk.Label(root, text="Egg of Time — PlayStation Vita Builder", font=("Segoe UI", 15, "bold"), fg=gold, bg="#0d1321").pack(anchor="w", padx=16, pady=(14, 2))
-    tk.Label(root, text="Builds eggoftime.vpk locally from your own Chrono Trigger DS ROM (+ optional Steam 9-language text pack).", font=("Segoe UI", 9), fg=muted, bg="#0d1321").pack(anchor="w", padx=16, pady=(0, 10))
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/":
+                raw = LOCAL_UI_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if parsed.path == "/api/status":
+                with lock:
+                    self._send_json(dict(state))
+                return
+            if parsed.path == "/api/pick":
+                qs = urllib.parse.parse_qs(parsed.query)
+                kind = (qs.get("kind") or ["rom"])[0]
+                chosen = native_file_dialog(kind)
+                rom_info = ""
+                if chosen and kind == "rom":
+                    try:
+                        d = sha1_file(pathlib.Path(chosen))
+                        if d in KNOWN_ROMS:
+                            reg, code = KNOWN_ROMS[d]
+                            rom_info = f"ROM verificada: {reg} ({code}) · SHA-1 OK"
+                        else:
+                            rom_info = f"Aviso: SHA-1 {d[:12]}... no coincide con una ROM limpia soportada."
+                    except Exception as exc:
+                        rom_info = f"Error leyendo ROM: {exc}"
+                self._send_json({"path": chosen, "rom_info": rom_info})
+                return
+            self.send_error(404)
 
-    form = tk.Frame(root, bg=card, bd=1, relief="solid", padx=12, pady=10)
-    form.pack(fill="x", padx=16, pady=4)
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/open-output":
+                with lock:
+                    out_p = pathlib.Path(state["output_path"])
+                if os.name == "nt" and out_p.exists():
+                    subprocess.Popen(["explorer", "/select,", str(out_p)])
+                self._send_json({"ok": True})
+                return
+            if parsed.path == "/api/build":
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                rom = str(body.get("rom", "")).strip()
+                steam = str(body.get("steam", "")).strip()
+                out = str(body.get("out", "eggoftime.vpk")).strip() or "eggoftime.vpk"
+                with lock:
+                    if state["state"] == "running":
+                        self._send_json({"ok": False, "error": "Ya hay una compilación en curso."})
+                        return
+                    state["state"] = "running"
+                    state["progress"] = 2
+                    state["message"] = "Iniciando compilación..."
+                    state["logs"] = []
 
-    def add_row(row_idx: int, label: str, var: tk.StringVar, browse_cmd) -> None:
-        tk.Label(form, text=label, fg=fg, bg=card, font=("Segoe UI", 9, "bold")).grid(row=row_idx, column=0, sticky="w", pady=5)
-        tk.Entry(form, textvariable=var, width=56, bg="#090e18", fg=fg, insertbackground=fg, relief="flat").grid(row=row_idx, column=1, padx=8, pady=5, sticky="ew")
-        tk.Button(form, text="Browse...", command=browse_cmd, bg="#202e4a", fg=fg, relief="flat", padx=10).grid(row=row_idx, column=2, pady=5)
+                def worker() -> None:
+                    def add_log(m: str) -> None:
+                        with lock:
+                            state["logs"].append(m)
+                            if len(state["logs"]) > 400:
+                                state["logs"] = state["logs"][-400:]
 
-    form.columnconfigure(1, weight=1)
+                    def set_prog(pct: int, msg: str) -> None:
+                        with lock:
+                            state["progress"] = pct
+                            state["message"] = msg
 
-    def pick_rom() -> None:
-        p = filedialog.askopenfilename(title="Select Chrono Trigger DS ROM (.nds)", filetypes=[("Nintendo DS ROM", "*.nds"), ("All files", "*.*")])
-        if p:
-            rom_var.set(p)
-            status_var.set("Checking ROM SHA-1...")
-            root.update_idletasks()
-            try:
-                d = sha1_file(pathlib.Path(p))
-                if d in KNOWN_ROMS:
-                    reg, code = KNOWN_ROMS[d]
-                    status_var.set(f"Verified ROM: {reg} ({code}) · SHA-1 OK")
-                else:
-                    status_var.set(f"Warning: SHA-1 {d[:12]}... is not a recognized unmodified dump.")
-            except Exception as exc:
-                status_var.set(f"Error reading ROM: {exc}")
+                    try:
+                        out_p = build_vpk(
+                            rom_path=pathlib.Path(rom),
+                            out_vpk=pathlib.Path(out),
+                            work_dir=kit_dir / "work",
+                            jobs=max(1, os.cpu_count() or 4),
+                            steam_resources=pathlib.Path(steam) if steam else None,
+                            log_fn=add_log,
+                            progress_fn=set_prog,
+                        )
+                        with lock:
+                            state["state"] = "done"
+                            state["progress"] = 100
+                            state["output_path"] = str(out_p)
+                    except Exception as exc:
+                        add_log(f"ERROR: {exc}")
+                        with lock:
+                            state["state"] = "error"
+                            state["message"] = f"Error: {exc}"
 
-    def pick_steam() -> None:
-        p = filedialog.askopenfilename(title="Select Steam resources.bin (full or trimmed)", filetypes=[("Steam resources.bin", "*.bin"), ("All files", "*.*")])
-        if p:
-            steam_var.set(p)
+                threading.Thread(target=worker, daemon=True).start()
+                self._send_json({"ok": True})
+                return
+            self.send_error(404)
 
-    def pick_out() -> None:
-        p = filedialog.asksaveasfilename(title="Save eggoftime.vpk", defaultextension=".vpk", initialfile="eggoftime.vpk", filetypes=[("PS Vita VPK", "*.vpk")])
-        if p:
-            out_var.set(p)
+    class ReusableTCP(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
 
-    add_row(0, "ROM (.nds) *:", rom_var, pick_rom)
-    add_row(1, "Steam resources.bin (opt.):", steam_var, pick_steam)
-    add_row(2, "Output VPK:", out_var, pick_out)
-
-    tk.Label(form, text="Optional Steam file accepts either Steam's full resources.bin (auto-trimmed to ~2.7 MiB) or the web-trimmed file.\nInside Vita, choose Español (Steam) or any other language under SELECT -> System Settings -> Language.", fg=muted, bg=card, font=("Segoe UI", 8), justify="left").grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-    tk.Label(root, textvariable=status_var, fg="#3fd7e8", bg="#0d1321", font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=16, pady=(8, 4))
-
-    log_box = scrolledtext.ScrolledText(root, height=13, bg="#080c14", fg="#d7e0ef", font=("Consolas", 9), relief="flat", state="disabled")
-    log_box.pack(fill="both", expand=True, padx=16, pady=4)
-
-    def append_log(msg: str) -> None:
-        def _do() -> None:
-            log_box.configure(state="normal")
-            log_box.insert("end", msg + "\n")
-            log_box.see("end")
-            log_box.configure(state="disabled")
-        root.after(0, _do)
-
-    btn_frame = tk.Frame(root, bg="#0d1321")
-    btn_frame.pack(fill="x", padx=16, pady=(6, 12))
-
-    build_btn = tk.Button(btn_frame, text="Build eggoftime.vpk", font=("Segoe UI", 10, "bold"), bg=gold, fg="#120f08", relief="flat", padx=18, pady=6)
-    build_btn.pack(side="right")
-
-    def on_build() -> None:
-        if not rom_var.get().strip():
-            messagebox.showwarning("ROM required", "Please select your Chrono Trigger (.nds) ROM first.")
-            return
-        build_btn.configure(state="disabled", text="Building...")
-        status_var.set("Building eggoftime.vpk (this takes a few minutes on the first run)...")
-
-        def worker() -> None:
-            try:
-                steam_p = pathlib.Path(steam_var.get().strip()) if steam_var.get().strip() else None
-                out_p = build_vpk(
-                    rom_path=pathlib.Path(rom_var.get().strip()),
-                    out_vpk=pathlib.Path(out_var.get().strip()),
-                    work_dir=kit_dir / "work",
-                    jobs=max(1, os.cpu_count() or 4),
-                    steam_resources=steam_p,
-                    log_fn=append_log,
-                )
-                root.after(0, lambda: (
-                    status_var.set(f"Done! Created {out_p.name}"),
-                    build_btn.configure(state="normal", text="Build eggoftime.vpk"),
-                    messagebox.showinfo("Build Complete", f"Created:\n{out_p}\n\n1. Install via VitaShell.\n2. Copy CT.nds to ux0:data/eggoftime/CT.nds."),
-                ))
-            except Exception as exc:
-                err_msg = str(exc)
-                append_log(f"ERROR: {err_msg}")
-                root.after(0, lambda: (
-                    status_var.set("Build failed — see log below."),
-                    build_btn.configure(state="normal", text="Build eggoftime.vpk"),
-                    messagebox.showerror("Build Failed", err_msg),
-                ))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    build_btn.configure(command=on_build)
-    root.mainloop()
+    with ReusableTCP(("127.0.0.1", 0), Handler) as httpd:
+        port = httpd.server_address[1]
+        url = f"http://127.0.0.1:{port}/"
+        print(f"Egg of Time Vita Builder UI running at {url}", flush=True)
+        print("Close this window when you are done building eggoftime.vpk.", flush=True)
+        webbrowser.open(url)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            return 0
     return 0
 
 
 def main() -> int:
-    if len(sys.argv) == 1 or "--gui" in sys.argv[1:]:
-        return launch_gui()
+    if len(sys.argv) == 1 or "--web" in sys.argv[1:] or "--gui" in sys.argv[1:]:
+        return launch_web_ui()
 
     ap = argparse.ArgumentParser(description="Build eggoftime.vpk from your Chrono Trigger DS ROM.")
     ap.add_argument("rom", help="Path to your unmodified Chrono Trigger (.nds) ROM dump")
@@ -482,57 +695,66 @@ if __name__ == "__main__":
 
 BUILD_VPK_BAT = r'''@echo off
 setlocal
+set "KIT=%~dp0"
+set "PY=%KIT%python\python.exe"
+if not exist "%PY%" set "PY=python"
 if "%~1"=="" (
-    python "%~dp0build_vpk.py" --gui
+    "%PY%" "%KIT%build_vpk.py" --web
 ) else (
-    python "%~dp0build_vpk.py" "%~1"
-    pause
+    "%PY%" "%KIT%build_vpk.py" %*
+    if errorlevel 1 pause
 )
 '''
 
 BUILD_VPK_SH = '''#!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -lt 1 ]]; then
-  exec python3 "$(dirname "$0")/build_vpk.py" --gui
+  exec python3 "$(dirname "$0")/build_vpk.py" --web
 fi
 exec python3 "$(dirname "$0")/build_vpk.py" "$@"
 '''
 
-README_BUILDER = '''Egg of Time — PlayStation Vita Builder Kit
-==========================================
+README_PORTABLE_WIN64 = '''Egg of Time — PlayStation Vita Portable Builder (Windows x64)
+=============================================================
 
-This kit contains NO copyrighted game code, ROMs, or Steam data.
-It bundles the precompiled PlayStation Vita runtime (libeggoftime_runtime.a),
-static SDL3 3.4.18 (libSDL3.a), LiveArea assets, and the recompiler so you can
-build your own eggoftime.vpk quickly without running CMake or compiling SDL3.
+NO INSTALLATION REQUIRED!
+Everything needed to build eggoftime.vpk (VitaSDK C toolchain, Python 3.12,
+Capstone, ds-decomp v0.12.1, precompiled Vita runtime, SDL3 3.4.18, and
+LiveArea assets) is already bundled inside this folder.
 
-Requirements
-------------
-- VitaSDK (https://vitasdk.org/) with VITASDK set or arm-vita-eabi-gcc on PATH
-- Python 3 with Capstone (`pip install capstone`)
-- ds-decomp (dsd v0.12.1) in this folder or on PATH:
-  https://github.com/AetiasHax/ds-decomp/releases
-- Your own unmodified Chrono Trigger (Nintendo DS) ROM dump:
-  * Europe (YQUP): SHA-1 a6c69d789a6f2e31b27fba950423bea3c2f30a37
-  * USA    (YQUE): SHA-1 11f9e8204e484eab42181b210c9f214584be75bf
-  * Japan  (YQUJ): SHA-1 afc91a3f1f6c1bd02845b76416239e4dabfae19f
+No copyrighted game code, ROMs, or Steam data are included.
 
-Usage
------
-Windows:
-  Drag and drop your CT.nds ROM onto Build_VPK.bat
-  (or run: python build_vpk.py path\\to\\CT.nds)
-
-Linux / macOS:
-  ./build_vpk.sh path/to/CT.nds
+How to build eggoftime.vpk (3 steps)
+------------------------------------
+1. Double-click Build_VPK.bat (opens the local builder in your web browser).
+2. Pick your unmodified Chrono Trigger (Nintendo DS) .nds ROM dump:
+   - Europe (YQUP): SHA-1 a6c69d789a6f2e31b27fba950423bea3c2f30a37
+   - USA    (YQUE): SHA-1 11f9e8204e484eab42181b210c9f214584be75bf
+   - Japan  (YQUJ): SHA-1 afc91a3f1f6c1bd02845b76416239e4dabfae19f
+   (Optional for Spanish + 8 more languages: pick your Steam copy's
+   resources.bin — either full or web-trimmed — to embed all 9 languages.)
+3. Click "Crear eggoftime.vpk" and wait for it to finish.
 
 Install on PS Vita
 ------------------
 1. Install eggoftime.vpk via VitaShell.
-2. Copy your CT.nds ROM to ux0:data/eggoftime/CT.nds.
-3. Optional: trim your own Steam copy's resources.bin using tools/pack_steam_langs.py
-   (or the browser tool at https://hctrrb.github.io/egg-of-time-vita/) and copy it
-   to ux0:data/eggoftime/resources.bin for all 9 languages.
+2. Create folder ux0:data/eggoftime/ and copy your ROM inside it named CT.nds.
+3. Launch Egg of Time. For Spanish, press SELECT -> System Settings -> Language -> Español (Steam).
+
+CLI / Drag-and-drop
+-------------------
+You can also drag CT.nds onto Build_VPK.bat, or run:
+  Build_VPK.bat "path\\to\\CT.nds" --steam-resources "path\\to\\resources.bin"
+'''
+
+THIRD_PARTY_NOTICES = '''Bundled Open-Source Tools (Windows Portable Builder)
+====================================================
+- Egg of Time runtime & recompiler: MIT License (see LICENSE.md)
+- SDL3 3.4.18 (libSDL3.a & SceGxm .gxp shaders): zlib License (https://libsdl.org)
+- VitaSDK & GNU Arm Embedded Toolchain (vitasdk/): GPLv3 / LGPL / MIT / BSD (https://vitasdk.org)
+- Python 3.12 Embeddable (python/): PSF License v2 (https://www.python.org)
+- Capstone (python/Lib/site-packages/capstone): BSD 3-Clause License (https://www.capstone-engine.org)
+- ds-decomp / dsd v0.12.1 (tools/dsd/dsd.exe): MIT / Apache-2.0 (https://github.com/AetiasHax/ds-decomp)
 '''
 
 
@@ -557,11 +779,185 @@ def find_vitasdk_tool(name: str) -> str:
     raise SystemExit(f"ERROR: Could not locate {name}")
 
 
+def download_file(url: str, dst: pathlib.Path) -> pathlib.Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file() and dst.stat().st_size > 0:
+        return dst
+    print(f"Downloading {url} ...", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "EggOfTime-Vita-Packager/1.0"})
+    with urllib.request.urlopen(req) as resp, dst.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    return dst
+
+
+def resolve_latest_vitasdk_win_url() -> str:
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/vitasdk/autobuilds/releases?per_page=25",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "EggOfTime-Vita-Packager/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+        for rel in releases:
+            tag = rel.get("tag_name", "")
+            if "softfp" in tag.lower():
+                continue
+            for asset in rel.get("assets", []):
+                name = asset.get("name", "")
+                if re.match(r"^vitasdk-x86_64-w64-mingw32.*\.tar\.bz2$", name):
+                    return asset["browser_download_url"]
+    except Exception as exc:
+        print(f"Warning: GitHub API lookup failed ({exc}); using pinned VitaSDK Windows snapshot.", flush=True)
+    return VITASDK_WIN_FALLBACK_URL
+
+
+def copy_trimmed_vitasdk_win(src_sdk: pathlib.Path, dst_sdk: pathlib.Path) -> None:
+    """Copies only C compiler, linker, Vita tools, C headers/libs, and SCE stubs."""
+    # 1. bin/ (required executables + all runtime DLLs)
+    src_bin = src_sdk / "bin"
+    dst_bin = dst_sdk / "bin"
+    dst_bin.mkdir(parents=True, exist_ok=True)
+    for item in src_bin.iterdir():
+        if not item.is_file():
+            continue
+        low = item.name.lower()
+        if low.endswith(".dll") or low in VITASDK_KEEP_BINS:
+            shutil.copy2(item, dst_bin / item.name)
+
+    # 2. libexec/gcc/arm-vita-eabi/<ver>/ (cc1.exe, collect2.exe, lto-wrapper.exe, dlls)
+    libexec_root = src_sdk / "libexec" / "gcc" / "arm-vita-eabi"
+    if libexec_root.is_dir():
+        for ver_dir in libexec_root.iterdir():
+            if not ver_dir.is_dir():
+                continue
+            out_dir = dst_sdk / "libexec" / "gcc" / "arm-vita-eabi" / ver_dir.name
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for item in ver_dir.iterdir():
+                if not item.is_file():
+                    continue
+                low = item.name.lower()
+                if low in {"cc1.exe", "collect2.exe", "lto-wrapper.exe"} or low.endswith(".dll"):
+                    shutil.copy2(item, out_dir / item.name)
+
+    # 3. lib/gcc/arm-vita-eabi/<ver>/ (crt*, libgcc*, include*, skip plugin/fpu/softfp if huge? Keep all small crt/libgcc)
+    libgcc_root = src_sdk / "lib" / "gcc" / "arm-vita-eabi"
+    if libgcc_root.is_dir():
+        shutil.copytree(
+            libgcc_root,
+            dst_sdk / "lib" / "gcc" / "arm-vita-eabi",
+            ignore=shutil.ignore_patterns("plugin", "install-tools"),
+        )
+
+    # 4. arm-vita-eabi/bin/ (as.exe, ld.exe, ar.exe, ranlib.exe, strip.exe, objcopy.exe)
+    target_bin = src_sdk / "arm-vita-eabi" / "bin"
+    if target_bin.is_dir():
+        dst_tbin = dst_sdk / "arm-vita-eabi" / "bin"
+        dst_tbin.mkdir(parents=True, exist_ok=True)
+        for item in target_bin.iterdir():
+            if item.is_file() and item.name.lower() in {"as.exe", "ld.exe", "ld.bfd.exe", "ar.exe", "ranlib.exe", "strip.exe", "objcopy.exe"}:
+                shutil.copy2(item, dst_tbin / item.name)
+
+    # 5. arm-vita-eabi/include/ (C + PSP2 headers, excluding C++ headers)
+    target_inc = src_sdk / "arm-vita-eabi" / "include"
+    if target_inc.is_dir():
+        shutil.copytree(
+            target_inc,
+            dst_sdk / "arm-vita-eabi" / "include",
+            ignore=shutil.ignore_patterns("c++"),
+        )
+
+    # 6. arm-vita-eabi/lib/ (libc, libm, crt0, SCE stubs, linker scripts; exclude libstdc++ / libsupc++ / libgfortran)
+    target_lib = src_sdk / "arm-vita-eabi" / "lib"
+    if target_lib.is_dir():
+        shutil.copytree(
+            target_lib,
+            dst_sdk / "arm-vita-eabi" / "lib",
+            ignore=shutil.ignore_patterns("libstdc++*", "libsupc++*", "libgfortran*", "libquadmath*", "libgomp*"),
+        )
+
+
+def bundle_portable_win64_tools(stage: pathlib.Path, cache_dir: pathlib.Path, local_vitasdk: pathlib.Path | None) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. ds-decomp (dsd.exe v0.12.1)
+    dsd_cache = download_file(DSD_WIN_URL, cache_dir / "dsd-windows-x86_64.exe")
+    dst_dsd = stage / "tools" / "dsd" / "dsd.exe"
+    dst_dsd.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dsd_cache, dst_dsd)
+
+    # 2. Embedded Python 3.12.8 (win_amd64) + Capstone wheel
+    py_zip = download_file(PY_EMBED_URL, cache_dir / "python-3.12.8-embed-amd64.zip")
+    py_dir = stage / "python"
+    py_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(py_zip) as zf:
+        zf.extractall(py_dir)
+
+    # Enable site-packages in python312._pth
+    pth = py_dir / "python312._pth"
+    if pth.is_file():
+        lines = [ln for ln in pth.read_text(encoding="utf-8").splitlines() if ln.strip() != "#import site"]
+        lines.extend(["Lib/site-packages", "import site"])
+        pth.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Fetch Windows x64 Capstone wheel and unpack into python/Lib/site-packages
+    whl_dir = cache_dir / "wheels"
+    whl_dir.mkdir(parents=True, exist_ok=True)
+    wheels = list(whl_dir.glob("capstone-*win_amd64*.whl"))
+    if not wheels:
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "download",
+                "--no-deps", "--only-binary=:all:",
+                "--platform", "win_amd64",
+                "--python-version", "312",
+                "--dest", str(whl_dir),
+                "capstone",
+            ],
+            check=True,
+        )
+        wheels = list(whl_dir.glob("capstone-*win_amd64*.whl"))
+    if not wheels:
+        raise SystemExit("ERROR: Failed to download Windows win_amd64 wheel for capstone.")
+
+    site_pkg = py_dir / "Lib" / "site-packages"
+    site_pkg.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(wheels[0]) as zf:
+        zf.extractall(site_pkg)
+
+    # 3. Trimmed hard-float VitaSDK Windows x64
+    if local_vitasdk and (local_vitasdk / "bin" / "arm-vita-eabi-gcc.exe").is_file():
+        print(f"Using local Windows VitaSDK from {local_vitasdk} ...", flush=True)
+        copy_trimmed_vitasdk_win(local_vitasdk, stage / "vitasdk")
+    else:
+        sdk_url = resolve_latest_vitasdk_win_url()
+        sdk_tar = download_file(sdk_url, cache_dir / pathlib.Path(sdk_url).name)
+        sdk_extract = cache_dir / "vitasdk_win_extracted"
+        if not (sdk_extract / "vitasdk" / "bin" / "arm-vita-eabi-gcc.exe").is_file():
+            if sdk_extract.exists():
+                shutil.rmtree(sdk_extract)
+            sdk_extract.mkdir(parents=True, exist_ok=True)
+            print(f"Extracting {sdk_tar.name} ...", flush=True)
+            with tarfile.open(sdk_tar, "r:bz2") as tf:
+                tf.extractall(sdk_extract)
+        src_sdk = sdk_extract / "vitasdk"
+        if not src_sdk.is_dir():
+            # Fallback if archive extracts directly without top-level vitasdk/
+            src_sdk = sdk_extract
+        copy_trimmed_vitasdk_win(src_sdk, stage / "vitasdk")
+
+    (stage / "licenses" / "THIRD-PARTY-NOTICES.txt").parent.mkdir(parents=True, exist_ok=True)
+    (stage / "licenses" / "THIRD-PARTY-NOTICES.txt").write_text(THIRD_PARTY_NOTICES, encoding="utf-8", newline="\n")
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package EggOfTime-Vita-Builder-<version>.zip")
+    ap = argparse.ArgumentParser(description="Package EggOfTime Vita Builder archive")
     ap.add_argument("--version", default="v0.4", help="Release version label (e.g. v0.4)")
     ap.add_argument("--build-dir", default="build-vita", help="Completed Vita CMake build directory")
     ap.add_argument("--out-dir", default="dist-builder", help="Output directory for zip and checksums")
+    ap.add_argument("--portable-win64", action="store_true", help="Bundle Windows VitaSDK + Python 3.12 + Capstone + dsd.exe (zero-install)")
+    ap.add_argument("--skip-strip", action="store_true", help="Assume prebuilt libeggoftime_runtime.a and libSDL3.a are already stripped/audited")
+    ap.add_argument("--cache-dir", default="", help="Optional download cache directory for portable tools")
+    ap.add_argument("--local-win-vitasdk", default="", help="Optional existing Windows VitaSDK directory (avoids redownload on Windows)")
     args = ap.parse_args()
 
     repo = pathlib.Path(__file__).resolve().parent.parent
@@ -586,44 +982,41 @@ def main() -> int:
     if not sdl3_lib.is_file():
         raise SystemExit(f"ERROR: Missing static libSDL3.a: {sdl3_lib}")
 
-    ar_bin = find_vitasdk_tool("arm-vita-eabi-ar")
-    strip_bin = find_vitasdk_tool("arm-vita-eabi-strip")
-    nm_bin = find_vitasdk_tool("arm-vita-eabi-nm")
+    ar_bin = "" if args.skip_strip else find_vitasdk_tool("arm-vita-eabi-ar")
+    strip_bin = "" if args.skip_strip else find_vitasdk_tool("arm-vita-eabi-strip")
+    nm_bin = "" if args.skip_strip else find_vitasdk_tool("arm-vita-eabi-nm")
+
+    suffix = "-win64" if args.portable_win64 else ""
+    kit_name = f"EggOfTime-Vita-Builder-{args.version}{suffix}"
 
     with tempfile.TemporaryDirectory() as tmp:
-        stage = pathlib.Path(tmp) / f"EggOfTime-Vita-Builder-{args.version}"
+        stage = pathlib.Path(tmp) / kit_name
         (stage / "lib").mkdir(parents=True)
         (stage / "include").mkdir(parents=True)
 
-        # Use prebuilt libeggoftime_runtime.a or archive strictly the 51 Vita runtime object files
         rt_archive = stage / "lib" / "libeggoftime_runtime.a"
         if prebuilt_rt.is_file():
             shutil.copy2(prebuilt_rt, rt_archive)
         else:
             subprocess.run([ar_bin, "rcs", str(rt_archive), *[str(o) for o in runtime_objs]], check=True)
-        subprocess.run([strip_bin, "--strip-debug", str(rt_archive)], check=True)
+        if not args.skip_strip:
+            subprocess.run([strip_bin, "--strip-debug", str(rt_archive)], check=True)
+            nm_out = subprocess.check_output([nm_bin, "--defined-only", str(rt_archive)], text=True)
+            if re.search(r"\bfunc_(main|itcm|ov\d{3})_[0-9a-f]{8}\b", nm_out):
+                raise SystemExit("ABORT: Recompiled game symbols detected in libeggoftime_runtime.a!")
 
-        # Audit archive to ensure zero recompiled game functions slipped in
-        nm_out = subprocess.check_output([nm_bin, "--defined-only", str(rt_archive)], text=True)
-        if re.search(r"\bfunc_(main|itcm|ov\d{3})_[0-9a-f]{8}\b", nm_out):
-            raise SystemExit("ABORT: Recompiled game symbols detected in libeggoftime_runtime.a!")
-
-        # Copy and strip debug info from static SDL3
         dst_sdl = stage / "lib" / "libSDL3.a"
         shutil.copy2(sdl3_lib, dst_sdl)
-        subprocess.run([strip_bin, "--strip-debug", str(dst_sdl)], check=True)
+        if not args.skip_strip:
+            subprocess.run([strip_bin, "--strip-debug", str(dst_sdl)], check=True)
 
-        # Copy runtime headers (including runtime/third_party headers)
         for hdr in (repo / "runtime").rglob("*.h"):
             rel = hdr.relative_to(repo / "runtime")
             dst = stage / "include" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(hdr, dst)
 
-        # Copy config/ (ROM symbol/reloc metadata, zero game code/data)
         shutil.copytree(repo / "config", stage / "config")
-
-        # Copy recompiler scripts and steam text trimmer
         (stage / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copytree(
             repo / "tools" / "recomp",
@@ -631,22 +1024,25 @@ def main() -> int:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
         shutil.copy2(repo / "tools" / "pack_steam_langs.py", stage / "tools" / "pack_steam_langs.py")
-
-        # Copy LiveArea assets and licenses
         shutil.copytree(repo / "res" / "vita" / "sce_sys", stage / "sce_sys")
         shutil.copy2(repo / "LICENSE.md", stage / "LICENSE.md")
         if (repo / "res" / "licenses").is_dir():
             shutil.copytree(repo / "res" / "licenses", stage / "licenses")
 
-        # Write 1-click builder scripts and readme
+        if args.portable_win64:
+            cache_dir = pathlib.Path(args.cache_dir).resolve() if args.cache_dir else (pathlib.Path(tmp) / "cache")
+            local_sdk = pathlib.Path(args.local_win_vitasdk).resolve() if args.local_win_vitasdk else None
+            bundle_portable_win64_tools(stage, cache_dir, local_sdk)
+
         (stage / "build_vpk.py").write_text(BUILD_VPK_PY, encoding="utf-8", newline="\n")
         (stage / "Build_VPK.bat").write_text(BUILD_VPK_BAT, encoding="utf-8", newline="\r\n")
         (stage / "build_vpk.sh").write_text(BUILD_VPK_SH, encoding="utf-8", newline="\n")
-        (stage / "README-Builder.txt").write_text(README_BUILDER, encoding="utf-8", newline="\n")
+        (stage / "README-Builder.txt").write_text(README_PORTABLE_WIN64, encoding="utf-8", newline="\n")
 
-        zip_name = f"EggOfTime-Vita-Builder-{args.version}.zip"
+        zip_name = f"{kit_name}.zip"
         zip_path = out_dir / zip_name
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        print(f"Compressing {zip_name} ...", flush=True)
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for item in sorted(stage.rglob("*")):
                 if item.is_file():
                     arcname = item.relative_to(stage.parent).as_posix()
