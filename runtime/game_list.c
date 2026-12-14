@@ -542,6 +542,9 @@ static SDL_AtomicInt geometry;  /* my0 | view << 8 | touch_x << 16 | first_y << 
 static SDL_AtomicInt offset8;   /* the scroll, in 1/256 rows */
 static SDL_AtomicInt pick;      /* 1 + an item */
 static SDL_AtomicInt touch_row; /* 1 + a row */
+static SDL_AtomicInt y_shift;   /* rows skipped above my0 in 320x180 menu layout */
+
+void gl_set_y_shift(int dy) { SDL_SetAtomicInt(&y_shift, dy); }
 
 void gl_publish(const GameList *l, int on, int top, int cur) {
     if (on) SDL_SetAtomicInt(&geometry, l->my0 | (l->my1 - l->my0) << 8 | (l->bx + l->bw / 2) << 16 | l->first_y << 24);
@@ -552,7 +555,8 @@ void gl_publish(const GameList *l, int on, int top, int cur) {
 int gl_place(GlPlace *p) {
     int v = SDL_GetAtomicInt(&pub), g = SDL_GetAtomicInt(&geometry);
     if (!v) return 0;
-    *p = (GlPlace){v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF, g & 0xFF, g >> 8 & 0xFF, g >> 16 & 0xFF, g >> 24 & 0xFF};
+    *p = (GlPlace){v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF, (g & 0xFF) - SDL_GetAtomicInt(&y_shift),
+                   g >> 8 & 0xFF, g >> 16 & 0xFF, g >> 24 & 0xFF};
     return 1;
 }
 

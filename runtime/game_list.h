@@ -57,6 +57,7 @@ void gl_publish(const GameList *l, int on, int top, int cur);
  * where the bottom screen is touched to touch the game's row k. */
 typedef struct GlPlace { int count, top, cur, my0, view, touch_x, first_y; } GlPlace;
 int gl_place(GlPlace *p);
+void gl_set_y_shift(int dy);
 /* Main thread: the scroll, in rows past the first item's place; game thread: it, clamped. */
 void gl_set_offset(float offset);
 int gl_offset(const GameList *l);

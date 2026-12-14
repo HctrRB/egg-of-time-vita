@@ -147,6 +147,7 @@
 #include "shop_list.h"
 #include "equip_list.h"
 #include "extras_list.h"
+#include "game_list.h"
 #include "ui_panel.h"
 #include "ui_text.h"
 #include "single_screen.h"
@@ -2449,7 +2450,8 @@ static int map_panel_shown_px(const uint16_t *bottom) {
 static void pause_hint_px(uint16_t *main_px, int w, int h) {
     static uint32_t hint_strip[VIDEO_LINE_MAX * (UI_FONT_H + 2)];
     const char *hint = ui_text_in(ui_game_language(), "{SELECT} System Settings");
-    int y0 = h - UI_FONT_H - 6;
+    int vis_h = (w == 320 && h == SCREEN_H && video_ui_crop180() && !movie_running()) ? 186 : h;
+    int y0 = vis_h - UI_FONT_H - 6;
     if (w <= 0 || w > VIDEO_LINE_MAX || y0 < 0 || y0 + UI_FONT_H > h) return;
     memset(hint_strip, 0, (size_t)w * (size_t)UI_FONT_H * sizeof(uint32_t));
     ui_draw_text_in(hint_strip, w, hint, (w - ui_text_width(hint)) / 2, 0, 0xFFFFFFFFu);
@@ -2728,17 +2730,26 @@ static int blank_px16(const uint16_t *px) {
 }
 
 static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top, const uint16_t *bottom,
-                               int32_t *origin, SsTaps *taps) {
+                               int32_t *origin, SsTaps *taps, int out_w, int out_h) {
     enum { N = SCREEN_W * SCREEN_H };
+    const int ox = (out_w - SCREEN_W) / 2;
+    const int crop_y = (SCREEN_H - out_h) / 2;
+    const int copy_dy = (out_h == 180) ? -6 : COPYRIGHT_DY;
+    const int menu_y1 = (out_h == 180) ? 148 : MENU_Y1;
+    const int sel_x1 = (out_w == 320) ? (out_w - 6) : SELECT_HINT_X1;
+    const int sel_y1 = (out_h == 180) ? (out_h - 6) : SELECT_HINT_Y1;
     o_taps = taps;
-    memcpy(main_px, top, N * sizeof(uint16_t));
-    if (origin) memset(origin, 0xFF, N * sizeof(int32_t));
+    for (int i = 0; i < out_w * out_h; i++) main_px[i] = EGG_PX_BLACK;
+    for (int y = 0; y < out_h; y++) {
+        memcpy(&main_px[y * out_w + ox], &top[(y + crop_y) * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+    }
+    if (origin) memset(origin, 0xFF, (size_t)out_w * (size_t)out_h * sizeof(int32_t));
     for (int y = COPYRIGHT_Y0; y < COPYRIGHT_Y1; y++) {
-        int dy = y + COPYRIGHT_DY;
-        if (dy < 0 || dy >= SCREEN_H) continue;
+        int dy = y + copy_dy;
+        if (dy < 0 || dy >= out_h) continue;
         const uint16_t *src = &bottom[y * SCREEN_W];
-        uint16_t *dst = &main_px[dy * SCREEN_W];
-        int32_t *orow = origin ? &origin[dy * SCREEN_W] : NULL;
+        uint16_t *dst = &main_px[dy * out_w + ox];
+        int32_t *orow = origin ? &origin[dy * out_w + ox] : NULL;
         for (int x = 0; x < SCREEN_W; x++) {
             if (src[x] & 0x7FFFu) {
                 dst[x] = src[x];
@@ -2747,7 +2758,7 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         }
     }
     if (sc.kind == SCENE_TITLE && rt_r16(sc.obj + TITLE_PHASE) != TITLE_MENU) {
-        add_tap(0, 0, SCREEN_W, SCREEN_H, SS_TAP_TOUCH, SCREEN_W / 2, SCREEN_H / 2);
+        add_tap(0, 0, out_w, out_h, SS_TAP_TOUCH, SCREEN_W / 2, SCREEN_H / 2);
     }
     if (sc.kind == SCENE_TITLE && rt_r16(sc.obj + TITLE_STATE) < TITLE_WAITING) return;
     if (title_waiting(sc)) {
@@ -2762,12 +2773,12 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         const int sh = UI_FONT_H + 2;
         memset(prompt_strip, 0, (size_t)SCREEN_W * (size_t)sh * sizeof(uint32_t));
         ui_draw_text_in(prompt_strip, SCREEN_W, prompt, FREE_CX - ui_text_width(prompt) / 2, 1, BLACK | v << 16 | v << 8 | v);
-        int y0 = FREE_CY - 5;
+        int y0 = FREE_CY - 5 - crop_y;
         for (int r = 0; r < sh; r++) {
             int dy = y0 + r;
-            if (dy < 0 || dy >= SCREEN_H) continue;
+            if (dy < 0 || dy >= out_h) continue;
             const uint32_t *srow = &prompt_strip[r * SCREEN_W];
-            uint16_t *drow = &main_px[dy * SCREEN_W];
+            uint16_t *drow = &main_px[dy * out_w + ox];
             for (int x = 0; x < SCREEN_W; x++) {
                 if ((srow[x] >> 24) >= 128u) drow[x] = egg_abgr_to_px(srow[x]);
             }
@@ -2790,17 +2801,17 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         int x0 = 0, x1 = SCREEN_W - 1;
         while (x0 <= x1 && (src[x0] & 0x7FFFu) == 0u) x0++;
         while (x1 >= x0 && (src[x1] & 0x7FFFu) == 0u) x1--;
-        int ty = y + MENU_Y1 - (last + 1);
-        if (ty < 0 || ty >= SCREEN_H) continue;
-        int dx0 = x0 + MENU_DX;
-        int dx1 = x1 + MENU_DX;
+        int ty = y + menu_y1 - (last + 1);
+        if (ty < 0 || ty >= out_h) continue;
+        int dx0 = x0 + MENU_DX + ox;
+        int dx1 = x1 + MENU_DX + ox;
         if (dx0 < 0) { x0 -= dx0; dx0 = 0; }
-        if (dx1 >= SCREEN_W) { dx1 = SCREEN_W - 1; }
+        if (dx1 >= out_w) { dx1 = out_w - 1; }
         if (dx0 <= dx1) {
             int len = dx1 - dx0 + 1;
-            memcpy(&main_px[ty * SCREEN_W + dx0], &src[x0], (size_t)len * sizeof(uint16_t));
+            memcpy(&main_px[ty * out_w + dx0], &src[x0], (size_t)len * sizeof(uint16_t));
             if (origin) {
-                int32_t *odst = &origin[ty * SCREEN_W + dx0];
+                int32_t *odst = &origin[ty * out_w + dx0];
                 int32_t base = N + y * SCREEN_W + x0;
                 for (int k = 0; k < len; k++) odst[k] = base + k;
             }
@@ -2811,19 +2822,21 @@ static void compose_title_px16(Scene sc, uint16_t *main_px, const uint16_t *top,
         static uint32_t sel_strip[SCREEN_W * SEL_STRIP_H];
         memset(sel_strip, 0, sizeof sel_strip);
         sysmenu_draw_select_button(sel_strip, SELECT_HINT_X1, SELECT_BUTTON_H + 2);
-        int base_y = SELECT_HINT_Y1 - (SELECT_BUTTON_H + 2);
-        int x_lo = SDL_max(0, SELECT_HINT_X1 - SELECT_BUTTON_W - 4);
-        int x_hi = SDL_min(SCREEN_W, SELECT_HINT_X1 + 2);
+        int sx0 = SELECT_HINT_X1 - SELECT_BUTTON_W;
+        int dx0 = sel_x1 - SELECT_BUTTON_W;
+        int base_y = sel_y1 - (SELECT_BUTTON_H + 2);
         for (int r = 0; r < SEL_STRIP_H; r++) {
             int dy = base_y + r;
-            if (dy < 0 || dy >= SCREEN_H) continue;
+            if (dy < 0 || dy >= out_h) continue;
             const uint32_t *srow = &sel_strip[r * SCREEN_W];
-            uint16_t *drow = &main_px[dy * SCREEN_W];
-            for (int x = x_lo; x < x_hi; x++) {
-                if ((srow[x] >> 24) >= 128u) drow[x] = egg_abgr_to_px(srow[x]);
+            uint16_t *drow = &main_px[dy * out_w];
+            for (int k = -2; k < SELECT_BUTTON_W + 2; k++) {
+                int sx = sx0 + k, dx = dx0 + k;
+                if (sx < 0 || sx >= SCREEN_W || dx < 0 || dx >= out_w) continue;
+                if ((srow[sx] >> 24) >= 128u) drow[dx] = egg_abgr_to_px(srow[sx]);
             }
         }
-        add_tap(SELECT_HINT_X1 - SELECT_BUTTON_W, SELECT_HINT_Y1 - SELECT_BUTTON_H, SELECT_HINT_X1, SELECT_HINT_Y1, SS_TAP_MENU, 0, 0);
+        add_tap(sel_x1 - SELECT_BUTTON_W, sel_y1 - SELECT_BUTTON_H, sel_x1, sel_y1, SS_TAP_MENU, 0, 0);
     }
 }
 
@@ -2871,17 +2884,17 @@ static inline int text_px16(uint16_t p) {
     return 1;
 }
 
-static void blit16(uint16_t *dst, int dx, int dy, const uint16_t *src, int sx, int sy, int w, int h) {
+static void blit16(uint16_t *dst, int dst_stride, int dx, int dy, const uint16_t *src, int sx, int sy, int w, int h) {
     if (w <= 0 || h <= 0) return;
     for (int y = 0; y < h; y++) {
-        memcpy(&dst[(dy + y) * SCREEN_W + dx], &src[(sy + y) * SCREEN_W + sx], (size_t)w * sizeof(uint16_t));
+        memcpy(&dst[(dy + y) * dst_stride + dx], &src[(sy + y) * SCREEN_W + sx], (size_t)w * sizeof(uint16_t));
     }
 }
 
-static void blit_text16(uint16_t *dst, int dx, int dy, const uint16_t *src, int sx, int sy, int w, int h) {
+static void blit_text16(uint16_t *dst, int dst_stride, int dx, int dy, const uint16_t *src, int sx, int sy, int w, int h) {
     for (int y = 0; y < h; y++) {
         const uint16_t *srow = &src[(sy + y) * SCREEN_W + sx];
-        uint16_t *drow = &dst[(dy + y) * SCREEN_W + dx];
+        uint16_t *drow = &dst[(dy + y) * dst_stride + dx];
         for (int x = 0; x < w; x++) {
             if (text_px16(srow[x])) drow[x] = srow[x];
         }
@@ -2905,7 +2918,7 @@ static int text_span16(const uint16_t *top, int y0, int h, int x0, int x1, int *
     return b - a + 3;
 }
 
-static void menu_card16(uint16_t *main_px, const uint16_t *top, int py, int cx, int cy) {
+static void menu_card16(uint16_t *main_px, int dst_stride, const uint16_t *top, int py, int cx, int cy) {
     enum { SX = 34, IN = CARD_W - 8 };
     uint16_t stone[IN];
     for (int y = 4; y < CARD_H - 4; y++) {
@@ -2919,95 +2932,308 @@ static void menu_card16(uint16_t *main_px, const uint16_t *top, int py, int cx, 
                 stone[x] = row[k];
             }
         }
-        memcpy(&main_px[(cy + y) * SCREEN_W + cx + 4], stone, sizeof stone);
+        memcpy(&main_px[(cy + y) * dst_stride + cx + 4], stone, sizeof stone);
     }
-    blit16(main_px, cx, cy, top, 0, py, CARD_W - 4, 4);
-    blit16(main_px, cx + CARD_W - 4, cy, top, 123, py, 4, 4);
-    blit16(main_px, cx, cy + CARD_H - 4, top, 0, py + 43, CARD_W - 4, 4);
-    blit16(main_px, cx + CARD_W - 4, cy + CARD_H - 4, top, 123, py + 43, 4, 4);
+    blit16(main_px, dst_stride, cx, cy, top, 0, py, CARD_W - 4, 4);
+    blit16(main_px, dst_stride, cx + CARD_W - 4, cy, top, 123, py, 4, 4);
+    blit16(main_px, dst_stride, cx, cy + CARD_H - 4, top, 0, py + 43, CARD_W - 4, 4);
+    blit16(main_px, dst_stride, cx + CARD_W - 4, cy + CARD_H - 4, top, 123, py + 43, 4, 4);
     for (int y = 4; y < CARD_H - 4; y++) {
-        blit16(main_px, cx, cy + y, top, 0, py + y + 2, 4, 1);
-        blit16(main_px, cx + CARD_W - 4, cy + y, top, 123, py + y + 2, 4, 1);
+        blit16(main_px, dst_stride, cx, cy + y, top, 0, py + y + 2, 4, 1);
+        blit16(main_px, dst_stride, cx + CARD_W - 4, cy + y, top, 123, py + y + 2, 4, 1);
     }
-    blit16(main_px, cx + 3, cy + 4, top, 12, py + 6, 16, 34);
-    blit_text16(main_px, cx + 20, cy + 5, top, 33, py + 9, 32, 7);
-    blit_text16(main_px, cx + 53, cy + 5, top, 33, py + 21, 28, 7);
-    blit_text16(main_px, cx + 21, cy + 16, top, 61, py + 21, 60, 7);
-    blit_text16(main_px, cx + 21, cy + 26, top, 61, py + 31, 60, 7);
+    blit16(main_px, dst_stride, cx + 3, cy + 4, top, 12, py + 6, 16, 34);
+    blit_text16(main_px, dst_stride, cx + 20, cy + 5, top, 33, py + 9, 32, 7);
+    blit_text16(main_px, dst_stride, cx + 53, cy + 5, top, 33, py + 21, 28, 7);
+    blit_text16(main_px, dst_stride, cx + 21, cy + 16, top, 61, py + 21, 60, 7);
+    blit_text16(main_px, dst_stride, cx + 21, cy + 26, top, 61, py + 31, 60, 7);
 }
 
-static void menu_bar16(uint16_t *main_px, const uint16_t *top, int y) {
-    blit16(main_px, 0, y, top, 0, BAR_Y, SCREEN_W, BAR_H);
-    for (int x = 4; x < SCREEN_W - 4; x += 90) {
-        blit16(main_px, x, y, top, 95, BAR_Y, SDL_min(90, SCREEN_W - 4 - x), BAR_H);
+static void menu_bar16(uint16_t *main_px, int dst_w, const uint16_t *top, int y) {
+    blit16(main_px, dst_w, 0, y, top, 0, BAR_Y, 4, BAR_H);
+    blit16(main_px, dst_w, dst_w - 4, y, top, SCREEN_W - 4, BAR_Y, 4, BAR_H);
+    for (int x = 4; x < dst_w - 4; x += 90) {
+        blit16(main_px, dst_w, x, y, top, 95, BAR_Y, SDL_min(90, dst_w - 4 - x), BAR_H);
     }
     int ft = 0, fv = 0, fg = 0, ty = BAR_Y + BAR_TEXT + 1;
     int wt = text_span16(top, ty, 7, 4, 50, &ft);
     int wv = text_span16(top, ty, 7, 50, 128, &fv);
     int wg = text_span16(top, ty, 7, 128, 252, &fg);
-    blit16(main_px, 6, y + BAR_TEXT, top, ft, BAR_Y + BAR_TEXT, wt, 9);
-    blit16(main_px, 6 + wt + 3, y + BAR_TEXT, top, fv, BAR_Y + BAR_TEXT, wv, 9);
-    blit16(main_px, SCREEN_W - 6 - wg, y + BAR_TEXT, top, fg, BAR_Y + BAR_TEXT, wg, 9);
+    blit16(main_px, dst_w, 6, y + BAR_TEXT, top, ft, BAR_Y + BAR_TEXT, wt, 9);
+    blit16(main_px, dst_w, 6 + wt + 3, y + BAR_TEXT, top, fv, BAR_Y + BAR_TEXT, wv, 9);
+    blit16(main_px, dst_w, dst_w - 6 - wg, y + BAR_TEXT, top, fg, BAR_Y + BAR_TEXT, wg, 9);
     if (!panel_at16(top, 200, 136)) return;
     int f1 = 0, f2 = 0;
     int w1 = text_span16(top, 143, 7, 132, 252, &f1);
     int w2 = text_span16(top, 154, 7, 132, 252, &f2);
-    int gap = w1 && w2 ? 4 : 0, x = (SCREEN_W - w1 - gap - w2) / 2;
-    if (w1) blit_text16(main_px, x, y + BAR_TEXT, top, f1, 142, w1, 9);
-    if (w2) blit_text16(main_px, x + w1 + gap, y + BAR_TEXT, top, f2, 153, w2, 9);
+    int gap = w1 && w2 ? 4 : 0, x = (dst_w - w1 - gap - w2) / 2;
+    if (w1) blit_text16(main_px, dst_w, x, y + BAR_TEXT, top, f1, 142, w1, 9);
+    if (w2) blit_text16(main_px, dst_w, x + w1 + gap, y + BAR_TEXT, top, f2, 153, w2, 9);
 }
 
-static void clear_origin_rect(int32_t *origin, int x0, int y0, int w, int h) {
+static void clear_origin_rect(int32_t *origin, int stride, int x0, int y0, int w, int h) {
     for (int y = y0; y < y0 + h; y++) {
-        memset(&origin[y * SCREEN_W + x0], 0xFF, (size_t)w * sizeof(int32_t));
+        memset(&origin[y * stride + x0], 0xFF, (size_t)w * sizeof(int32_t));
     }
 }
 
-static void compose_menu_px16(uint16_t *main_px, const uint16_t *top, const uint16_t *bottom, int32_t *origin) {
+static void fill_margin_16(uint16_t *dst320, const uint16_t *src256) {
+    for (int x = 0; x < 32; x++) {
+        dst320[x] = src256[x & 7];
+        dst320[288 + x] = src256[248 + (x & 7)];
+    }
+}
+
+static void compose_menu_px16(uint16_t *main_px, const uint16_t *top, const uint16_t *bottom, int32_t *origin,
+                              int out_w, int out_h) {
     enum { N = SCREEN_W * SCREEN_H };
     read_design_grey16();
-    memcpy(main_px, bottom, N * sizeof(uint16_t));
-    if (origin) {
-        for (int i = 0; i < N; i++) origin[i] = N + i;
-    }
-    for (int y = 83; y >= 36; y--) {
-        memcpy(&main_px[(y + 8) * SCREEN_W], &bottom[y * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+    if (out_w != 320 || out_h != 180) {
+        memcpy(main_px, bottom, N * sizeof(uint16_t));
         if (origin) {
-            int32_t *odst = &origin[(y + 8) * SCREEN_W];
-            int32_t base = N + y * SCREEN_W;
+            for (int i = 0; i < N; i++) origin[i] = N + i;
+        }
+        for (int y = 83; y >= 36; y--) {
+            memcpy(&main_px[(y + 8) * SCREEN_W], &bottom[y * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+            if (origin) {
+                int32_t *odst = &origin[(y + 8) * SCREEN_W];
+                int32_t base = N + y * SCREEN_W;
+                for (int x = 0; x < SCREEN_W; x++) odst[x] = base + x;
+            }
+        }
+        memcpy(&main_px[36 * SCREEN_W], &bottom[28 * SCREEN_W], 8 * SCREEN_W * sizeof(uint16_t));
+        if (origin) {
+            for (int y = 0; y < 8; y++) {
+                int32_t *odst = &origin[(36 + y) * SCREEN_W];
+                int32_t base = N + (28 + y) * SCREEN_W;
+                for (int x = 0; x < SCREEN_W; x++) odst[x] = base + x;
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            if (panel_at16(top, 60, 24 + 48 * i)) {
+                menu_card16(main_px, SCREEN_W, top, 24 + 48 * i, i * CARD_W, 1);
+                if (origin) clear_origin_rect(origin, SCREEN_W, i * CARD_W, 1, CARD_W, CARD_H);
+            }
+        }
+        menu_bar16(main_px, SCREEN_W, top, BAR_TO);
+        if (origin) clear_origin_rect(origin, SCREEN_W, 0, BAR_TO, SCREEN_W, BAR_H);
+        return;
+    }
+
+    if (origin) memset(origin, 0xFF, (size_t)out_w * (size_t)out_h * sizeof(int32_t));
+    for (int y = 0; y < out_h; y++) {
+        const uint16_t *brow = &bottom[(28 + (y & 7)) * SCREEN_W];
+        uint16_t *drow = &main_px[y * out_w];
+        fill_margin_16(drow, brow);
+        memcpy(&drow[32], brow, SCREEN_W * sizeof(uint16_t));
+    }
+    for (int i = 0; i < 45; i++) {
+        int sy = 38 + i, ty = 43 + i;
+        const uint16_t *srow = &bottom[sy * SCREEN_W];
+        uint16_t *drow = &main_px[ty * out_w];
+        fill_margin_16(drow, srow);
+        memcpy(&drow[32], srow, SCREEN_W * sizeof(uint16_t));
+        if (origin) {
+            int32_t *odst = &origin[ty * out_w + 32];
+            int32_t base = N + sy * SCREEN_W;
             for (int x = 0; x < SCREEN_W; x++) odst[x] = base + x;
         }
     }
-    memcpy(&main_px[36 * SCREEN_W], &bottom[28 * SCREEN_W], 8 * SCREEN_W * sizeof(uint16_t));
-    if (origin) {
-        for (int y = 0; y < 8; y++) {
-            int32_t *odst = &origin[(36 + y) * SCREEN_W];
-            int32_t base = N + (28 + y) * SCREEN_W;
+    for (int i = 0; i < 45; i++) {
+        int sy = 93 + i, ty = 89 + i;
+        const uint16_t *srow = &bottom[sy * SCREEN_W];
+        uint16_t *drow = &main_px[ty * out_w];
+        fill_margin_16(drow, srow);
+        memcpy(&drow[32], srow, SCREEN_W * sizeof(uint16_t));
+        if (origin) {
+            int32_t *odst = &origin[ty * out_w + 32];
+            int32_t base = N + sy * SCREEN_W;
             for (int x = 0; x < SCREEN_W; x++) odst[x] = base + x;
         }
     }
+    static const int card_x[3] = {15, 117, 219};
     for (int i = 0; i < 3; i++) {
         if (panel_at16(top, 60, 24 + 48 * i)) {
-            menu_card16(main_px, top, 24 + 48 * i, i * CARD_W, 1);
-            if (origin) clear_origin_rect(origin, i * CARD_W, 1, CARD_W, CARD_H);
+            menu_card16(main_px, out_w, top, 24 + 48 * i, card_x[i], 0);
         }
     }
-    menu_bar16(main_px, top, BAR_TO);
-    if (origin) clear_origin_rect(origin, 0, BAR_TO, SCREEN_W, BAR_H);
+    menu_bar16(main_px, out_w, top, 135);
+    /* Description help bar at bottom (22 rows: 168..186 + 189..191), extended cleanly to 320 px. */
+    for (int i = 0; i < 22; i++) {
+        int sy = (i < 19) ? (168 + i) : (170 + i);
+        int ty = 158 + i;
+        const uint16_t *srow = &bottom[sy * SCREEN_W];
+        uint16_t *drow = &main_px[ty * out_w];
+        memcpy(&drow[0], &srow[0], 4 * sizeof(uint16_t));
+        for (int x = 4; x < 32; x++) drow[x] = srow[16 + ((x - 4) & 7)];
+        memcpy(&drow[32], &srow[4], 248 * sizeof(uint16_t));
+        for (int x = 280; x < out_w - 4; x++) drow[x] = srow[224 + ((x - 280) & 7)];
+        memcpy(&drow[out_w - 4], &srow[252], 4 * sizeof(uint16_t));
+    }
+}
+
+static void build_row_map180(uint8_t row_map[180], int16_t inv_map[SCREEN_H], const uint8_t skip[SCREEN_H]) {
+    int out_y = 0, last_valid = 0;
+    for (int y = 0; y < SCREEN_H; y++) {
+        if (!skip[y] && out_y < 180) {
+            row_map[out_y] = (uint8_t)y;
+            last_valid = out_y;
+            inv_map[y] = (int16_t)out_y++;
+        } else {
+            inv_map[y] = (int16_t)last_valid;
+        }
+    }
+    while (out_y < 180) row_map[out_y++] = SCREEN_H - 1;
+}
+
+static int pack_menu_320x180(Scene sc, uint16_t *main_px, const uint32_t *main32, const uint32_t *bottom32,
+                             int32_t *origin, SsTaps *taps) {
+    uint8_t skip[SCREEN_H] = {0};
+    int skip_count = 0;
+    int y_shift = 0;
+    switch (sc.kind) {
+    case SCENE_EQUIP: {
+        static const uint8_t s[] = {53, 64, 75, 86, 97, 108, 109, 166, 167, 173, 186, 191};
+        for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        y_shift = 7;
+        break;
+    }
+    case SCENE_ITEMS: {
+        int targets = !backdrop_px(bottom32[50 * SCREEN_W + 128]) && bottom32[40 * SCREEN_W + 128] != BLACK;
+        if (targets) {
+            static const uint8_t s[] = {64, 65, 66, 67, 68, 69, 70, 165, 166, 167, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else {
+            static const uint8_t s[] = {26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        }
+        break;
+    }
+    case SCENE_TECHS: {
+        int targets = !techs_list_shown(bottom32) && !backdrop_px(bottom32[50 * SCREEN_W + 128]) &&
+                      bottom32[40 * SCREEN_W + 128] != BLACK;
+        if (targets) {
+            static const uint8_t s[] = {64, 65, 66, 67, 68, 69, 70, 165, 166, 167, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else {
+            static const uint8_t s[] = {25, 26, 27, 28, 29, 30, 31, 48, 49, 62, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        }
+        break;
+    }
+    case SCENE_PARTY: {
+        if (SDL_GetAtomicInt(&party_techs)) {
+            static const uint8_t s[] = {24, 25, 26, 60, 61, 62, 186, 187, 188, 189, 190, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else {
+            static const uint8_t s[] = {0, 41, 42, 83, 84, 125, 165, 166, 167, 172, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        }
+        break;
+    }
+    case SCENE_SAVE: {
+        if (!panel_at(bottom32, 60, SAVE_FILE_Y + SAVE_ROW)) {
+            static const uint8_t s[] = {0, 1, 2, 3, 156, 157, 158, 159, 160, 161, 173, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else {
+            static const uint8_t s[] = {0, 1, 142, 143, 148, 149, 161, 162, 167, 173, 174, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        }
+        break;
+    }
+    case SCENE_OPTIONS: {
+        static const uint8_t s[] = {26, 27, 28, 29, 30, 57, 85, 113, 142, 143, 173, 191};
+        for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        break;
+    }
+    case SCENE_SHOP: {
+        static const uint8_t s[] = {137, 138, 152, 153, 166, 167, 177, 178, 188, 189, 190, 191};
+        for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        break;
+    }
+    case SCENE_BESTIARY: {
+        static const uint8_t s[] = {128, 129, 130, 131, 132, 133, 134, 135, 180, 181, 190, 191};
+        for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        break;
+    }
+    case SCENE_SETTINGS: {
+        int shown = rt_r8(sc.obj + SETTINGS_ROW_SHOWN);
+        if (shown == 0) {
+            static const uint8_t s[] = {0, 1, 25, 26, 113, 114, 119, 143, 146, 170, 172, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else if (shown == 1) {
+            static const uint8_t s[] = {0, 26, 27, 53, 114, 115, 119, 145, 146, 165, 166, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        } else {
+            static const uint8_t s[] = {0, 26, 27, 53, 54, 80, 141, 142, 146, 165, 166, 191};
+            for (size_t i = 0; i < SDL_arraysize(s); i++) skip[s[i]] = 1, skip_count++;
+        }
+        break;
+    }
+    default:
+        return 0;
+    }
+    if (skip_count != 12) return 0;
+
+    uint8_t row_map[180];
+    int16_t inv_map[SCREEN_H];
+    build_row_map180(row_map, inv_map, skip);
+    gl_set_y_shift(y_shift);
+
+    static int32_t orig_tmp[SCREEN_W * SCREEN_H];
+    if (origin) {
+        memcpy(orig_tmp, origin, sizeof orig_tmp);
+        memset(origin, 0xFF, 320u * 180u * sizeof(int32_t));
+    }
+
+    for (int dy = 0; dy < 180; dy++) {
+        int sy = row_map[dy];
+        const uint32_t *srow = &main32[sy * SCREEN_W];
+        const uint32_t *brow = &bottom32[sy * SCREEN_W];
+        uint16_t *drow = &main_px[dy * 320];
+        if (srow[0] == BLACK && srow[SCREEN_W - 1] == BLACK) {
+            for (int x = 0; x < 32; x++) drow[x] = EGG_PX_BLACK, drow[288 + x] = EGG_PX_BLACK;
+        } else {
+            int bg_l = design_backdrop_px(srow[0]);
+            int bg_r = design_backdrop_px(srow[SCREEN_W - 1]);
+            for (int x = 0; x < 32; x++) {
+                drow[x] = egg_abgr_to_px(bg_l ? brow[x & 3] : srow[x < 4 ? x : (4 + (x & 3))]);
+                drow[288 + x] = egg_abgr_to_px(bg_r ? brow[252 + (x & 3)] : srow[x >= 28 ? (224 + x) : (248 + (x & 3))]);
+            }
+        }
+        for (int x = 0; x < SCREEN_W; x++) drow[32 + x] = egg_abgr_to_px(srow[x]);
+        if (origin) memcpy(&origin[dy * 320 + 32], &orig_tmp[sy * SCREEN_W], SCREEN_W * sizeof(int32_t));
+    }
+    if (taps) {
+        for (int i = 0; i < taps->n; i++) {
+            SsTap *t = &taps->tap[i];
+            t->x0 = (short)(t->x0 + 32);
+            t->x1 = (short)(t->x1 + 32);
+            int y0 = SDL_clamp((int)t->y0, 0, SCREEN_H - 1);
+            int y1 = SDL_clamp((int)t->y1 - 1, 0, SCREEN_H - 1);
+            t->y0 = inv_map[y0];
+            t->y1 = (short)(inv_map[y1] + 1);
+        }
+    }
+    return 1;
 }
 
 int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bottom, const uint16_t *wide, int wide_stride,
                     int wide_w, int wide_h, const uint16_t *bottom_shifted, int shifted_stride,
-                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out) {
+                    const uint8_t *shifted_sprite, int *from, int32_t *origin, SsTaps *taps, int *main_stride_out,
+                    int *main_h_out) {
     static uint32_t *top32, *bottom32, *main32, *bshift32;
 
+    gl_set_y_shift(0);
     int paused = 0, play = 0, settings = 0;
     Scene sc = ss_prepare_frame(&paused, &play, &settings, taps);
+    const int pp180 = ss_enabled() && video_ui_crop180() && !movie_running();
     if (play) {
         int map_ok = ss_enabled() && (sc.kind == SCENE_FIELD || sc.kind == SCENE_OVERWORLD) &&
                      !rt_overlay_resident(3) && map_panel_shown_px(bottom);
         SDL_SetAtomicInt(&minimap_rows, map_ok ? video_box_top() : 0);
         *from = SS_FROM_WIDE;
+        if (main_h_out) *main_h_out = wide_h;
         if (main_px == wide && !paused) {
             /* Zero-copy fast path: PPU rendered the top engine directly into back->main. */
             if (main_stride_out) *main_stride_out = wide_stride;
@@ -3022,6 +3248,7 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
         return wide_w;
     }
     if (main_stride_out) *main_stride_out = SCREEN_W;
+    if (main_h_out) *main_h_out = SCREEN_H;
     if (!ss_enabled() || sc.kind == SCENE_OTHER) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_TOP;
@@ -3044,6 +3271,34 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     }
     if (sc.kind == SCENE_LOGOS) {
         SDL_SetAtomicInt(&minimap_rows, 0);
+        if (pp180) {
+            const int ow = 320, oh = 180, ox = 32;
+            for (int i = 0; i < ow * oh; i++) main_px[i] = EGG_PX_BLACK;
+            if (blank_px16(top)) {
+                *from = SS_FROM_BOTTOM;
+                for (int y = 0; y < oh; y++) {
+                    memcpy(&main_px[y * ow + ox], &bottom[(y + 6) * SCREEN_W], SCREEN_W * sizeof(uint16_t));
+                }
+            } else {
+                enum { N = SCREEN_W * SCREEN_H };
+                *from = SS_FROM_NONE;
+                for (int y = 0; y < oh; y++) {
+                    const uint16_t *src = y < 57 ? &top[(y + 57) * SCREEN_W] : &bottom[(y - 21) * SCREEN_W];
+                    memcpy(&main_px[y * ow + ox], src, SCREEN_W * sizeof(uint16_t));
+                    if (origin) {
+                        int32_t *orow = &origin[y * ow];
+                        memset(orow, 0xFF, (size_t)ow * sizeof(int32_t));
+                        if (y >= 57) {
+                            int32_t base = N + (y - 21) * SCREEN_W;
+                            for (int x = 0; x < SCREEN_W; x++) orow[ox + x] = base + x;
+                        }
+                    }
+                }
+            }
+            if (main_stride_out) *main_stride_out = ow;
+            if (main_h_out) *main_h_out = oh;
+            return ow;
+        }
         if (blank_px16(top)) {
             *from = SS_FROM_BOTTOM;
             memcpy(main_px, bottom, SCREEN_W * SCREEN_H * sizeof(uint16_t));
@@ -3069,14 +3324,20 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     if (sc.kind == SCENE_TITLE) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_NONE;
-        compose_title_px16(sc, main_px, top, bottom, origin, taps);
-        return SCREEN_W;
+        const int ow = pp180 ? 320 : SCREEN_W, oh = pp180 ? 180 : SCREEN_H;
+        compose_title_px16(sc, main_px, top, bottom, origin, taps, ow, oh);
+        if (main_stride_out) *main_stride_out = ow;
+        if (main_h_out) *main_h_out = oh;
+        return ow;
     }
     if (sc.kind == SCENE_MENU) {
         SDL_SetAtomicInt(&minimap_rows, 0);
         *from = SS_FROM_NONE;
-        compose_menu_px16(main_px, top, bottom, origin);
-        return SCREEN_W;
+        const int ow = pp180 ? 320 : SCREEN_W, oh = pp180 ? 180 : SCREEN_H;
+        compose_menu_px16(main_px, top, bottom, origin, ow, oh);
+        if (main_stride_out) *main_stride_out = ow;
+        if (main_h_out) *main_h_out = oh;
+        return ow;
     }
 
     if (!top32) {
@@ -3100,8 +3361,30 @@ int ss_compose_vita(uint16_t *main_px, const uint16_t *top, const uint16_t *bott
     }
     int out_w = ss_compose_scene(sc, paused, play, settings, main32, top32, bottom32, NULL, wide_w, wide_h, bs_ptr,
                                  shifted_sprite, from, origin, NULL, taps);
+    if (pp180 && sc.kind == SCENE_AGES && out_w == 320) {
+        px32_to_16(main_px, main32 + 6 * 320, 320 * 180);
+        if (taps) {
+            int ox = (out_w - SCREEN_W) / 2;
+            for (int i = 0; i < taps->n; i++) {
+                taps->tap[i].x0 = (short)(taps->tap[i].x0 + ox);
+                taps->tap[i].x1 = (short)(taps->tap[i].x1 + ox);
+                taps->tap[i].y0 = (short)SDL_max(0, taps->tap[i].y0 - 6);
+                taps->tap[i].y1 = (short)SDL_min(180, taps->tap[i].y1 - 6);
+            }
+        }
+        if (main_stride_out) *main_stride_out = 320;
+        if (main_h_out) *main_h_out = 180;
+        return 320;
+    }
+    if (pp180 && out_w == SCREEN_W && *from != SS_FROM_TOP &&
+        pack_menu_320x180(sc, main_px, main32, bottom32, origin, taps)) {
+        if (main_stride_out) *main_stride_out = 320;
+        if (main_h_out) *main_h_out = 180;
+        return 320;
+    }
     px32_to_16(main_px, main32, out_w * SCREEN_H);
     if (main_stride_out) *main_stride_out = out_w;
+    if (main_h_out) *main_h_out = SCREEN_H;
     return out_w;
 }
 #endif
