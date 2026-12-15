@@ -548,6 +548,45 @@ static uint32_t vita_ov_hash;
 static int vita_ov_w, vita_ov_h, vita_ov_kind;
 static uint32_t vita_ov_ren_gen;
 
+/* Battle controls often leave a large transparent band between the help
+ * text and commands. Derive the gap from the actual uploaded texture. */
+static int battle_gap_start, battle_gap_end;
+
+static void battle_find_gap(const uint32_t *px, int w, int h) {
+    static const uint32_t blank[VIDEO_LINE_MAX];
+    int run = 0, longest = 0;
+    battle_gap_start = battle_gap_end = 0;
+    for (int y = 0; y < h; y++) {
+        if (memcmp(px + y * w, blank, (size_t)w * sizeof *px)) {
+            run = 0;
+        } else if (++run > longest) {
+            longest = run;
+            battle_gap_start = y + 1 - run;
+            battle_gap_end = y + 1;
+        }
+    }
+}
+
+static void battle_expand_bottom(uint32_t *dst, const uint16_t *src) {
+    int i = 0;
+#ifdef __ARM_NEON
+    const uint16x8_t mask = vdupq_n_u16(31);
+    for (; i + 8 <= SCREEN_W * SCREEN_H; i += 8) {
+        uint16x8_t p = vld1q_u16(src + i);
+        uint8x8_t r = vmovn_u16(vandq_u16(p, mask));
+        uint8x8_t g = vmovn_u16(vandq_u16(vshrq_n_u16(p, 5), mask));
+        uint8x8_t b = vmovn_u16(vandq_u16(vshrq_n_u16(p, 10), mask));
+        uint8x8x4_t rgba;
+        rgba.val[0] = vorr_u8(vshl_n_u8(r, 3), vshr_n_u8(r, 2));
+        rgba.val[1] = vorr_u8(vshl_n_u8(g, 3), vshr_n_u8(g, 2));
+        rgba.val[2] = vorr_u8(vshl_n_u8(b, 3), vshr_n_u8(b, 2));
+        rgba.val[3] = vdup_n_u8(255);
+        vst4_u8((uint8_t *)(dst + i), rgba);
+    }
+#endif
+    for (; i < SCREEN_W * SCREEN_H; i++) dst[i] = egg_px_to_abgr(src[i]);
+}
+
 static int vita_upload_overlay_if_dirty(int kind, const uint32_t *px, int w, int h) {
     uint32_t hash = 2166136261u;
     const int n = w * h;
@@ -556,6 +595,7 @@ static int vita_upload_overlay_if_dirty(int kind, const uint32_t *px, int w, int
         kind == vita_ov_kind && vita_ov_ren_gen == renderer_gen && !reupload) {
         return 0;
     }
+    if (kind == 2) battle_find_gap(px, w, h);
     vita_gxm_upload_abgr8888(VITA_TEX_OVERLAY, px, w, h, w * 4);
     vita_ov_hash = hash, vita_ov_w = w, vita_ov_h = h, vita_ov_kind = kind, vita_ov_ren_gen = renderer_gen;
     return 1;
@@ -648,6 +688,9 @@ static void draw_black_margins(SDL_FRect d) {
     if (by < (float)VITA_SCREEN_H) vita_gxm_draw_rect(d.x, by, d.w, (float)VITA_SCREEN_H - by, 0.0f, 0.0f, 0.0f, 1.0f);
 }
 
+/* Keep one transparent texel for linear filtering and align transfers to 16 bytes. */
+static int ui_upload_left(int x) { return x > 0 ? (x - 1) & ~7 : 0; }
+
 static void draw_vita_ui_bbox(float ox, float oy, float kx, float ky, int x, int y, int cw, int ch,
                               int bx, int by, int bw, int bh, int draw_filter) {
     if (!ui_on || bw <= 0 || bh <= 0) return;
@@ -675,7 +718,7 @@ static void draw_vita_ui_bbox(float ox, float oy, float kx, float ky, int x, int
     float dy = dst_y + (iy0 - src_y) * (dst_h / src_h);
     float dw = (ix1 - ix0) * (dst_w / src_w);
     float dh = (iy1 - iy0) * (dst_h / src_h);
-    vita_gxm_draw_plane(VITA_TEX_UI, ix0, iy0 - (float)by, ix1 - ix0, iy1 - iy0, dx, dy, dw, dh, 1, draw_filter);
+    vita_gxm_draw_plane(VITA_TEX_UI, ix0 - (float)ui_upload_left(bx), iy0 - (float)by, ix1 - ix0, iy1 - iy0, dx, dy, dw, dh, 1, draw_filter);
 }
 
 static void draw_vita_world_layers(float ox, float oy, float kx, float ky, int cw, int ch,
@@ -693,9 +736,21 @@ static void draw_vita_world_layers(float ox, float oy, float kx, float ky, int c
         if (use_main) {
             draw_vita_ui_bbox(ox, oy, kx, ky, x, y, cw, ch, ux, uy, uw, uh, draw_filter);
             if (bui_on) {
-                vita_gxm_draw_plane(VITA_TEX_OVERLAY, 0.0f, 0.0f, (float)bui_w, (float)bui_h,
-                                    ox + (float)x * kx, oy + (float)y * ky,
-                                    (float)cw * kx, (float)ch * ky, 1, draw_filter);
+                float dx = ox + x * kx, dy = oy + y * ky, dw = cw * kx;
+                /* Keep the original quad for fractional scaling and small gaps.
+                 * For integer scaling leave a transparent guard row on both sides. */
+                if (battle_gap_end - battle_gap_start >= bui_h / 5 && bui_h == ch &&
+                    ky >= 1.0f && ky == SDL_floorf(ky)) {
+                    int top = battle_gap_start + 1, bottom = battle_gap_end - 1;
+                    if (battle_gap_start)
+                        vita_gxm_draw_plane(VITA_TEX_OVERLAY, 0, 0, bui_w, top,
+                                            dx, dy, dw, top * ky, 1, draw_filter);
+                    if (battle_gap_end < bui_h)
+                        vita_gxm_draw_plane(VITA_TEX_OVERLAY, 0, bottom, bui_w, bui_h - bottom,
+                                            dx, dy + bottom * ky, dw, (bui_h - bottom) * ky, 1, draw_filter);
+                } else {
+                    vita_gxm_draw_plane(VITA_TEX_OVERLAY, 0, 0, bui_w, bui_h, dx, dy, dw, ch * ky, 1, draw_filter);
+                }
             }
         }
     }
@@ -834,8 +889,11 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
                 vita_find_ui_bbox(ui_base, main_w, uh, &x0, &y0, &x1, &y1);
                 if (x1 >= x0 && y1 >= y0) {
                     ui_bx = x0, ui_by = y0, ui_bw = x1 - x0 + 1, ui_bh = y1 - y0 + 1;
-                    vita_gxm_upload_u1555(VITA_TEX_UI, ui_base + (size_t)y0 * (size_t)main_w, main_w, ui_bh, color);
-                    vita_prof_record_upload(VITA_PLANE_UI, (uint64_t)main_w * (uint64_t)ui_bh * 2u);
+                    int left = ui_upload_left(x0);
+                    int span = SDL_min(main_w, (x1 + 2 + 7) & ~7) - left;
+                    vita_gxm_upload_u1555_strided(VITA_TEX_UI, ui_base + (size_t)y0 * main_w + left,
+                                                   span, ui_bh, main_w, color);
+                    vita_prof_record_upload(VITA_PLANE_UI, (uint64_t)span * (uint64_t)ui_bh * 2u);
                 } else {
                     ui_bw = ui_bh = 0;
                 }
@@ -853,7 +911,7 @@ void display_frame_vita(const VitaFrameView *view, int new_frame) {
         if (!sysmenu_is_open() && ss_battle_ui_wanted() && main_shown(&primary) && view->bottom) {
             if (!vita_bottom_abgr) vita_bottom_abgr = SDL_malloc((size_t)SCREEN_W * SCREEN_H * sizeof(uint32_t));
             if (vita_bottom_abgr) {
-                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) vita_bottom_abgr[i] = egg_px_to_abgr(view->bottom[i]);
+                battle_expand_bottom(vita_bottom_abgr, view->bottom);
                 battle_ui_frame(vita_bottom_abgr);
             }
         } else {

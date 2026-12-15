@@ -135,6 +135,7 @@ static struct {
     atomic_uint_fast64_t ds_render_us;
     atomic_uint_fast32_t ds_render_frames;
     atomic_uint_fast64_t lock_wait_us;
+    atomic_uint ppu_wait_max[2]; /* slot, pipeline idle */
     atomic_uint_fast32_t audio_silence;
     atomic_uint_fast32_t audio_drops;
     atomic_uint_fast32_t dropped_samples;
@@ -444,6 +445,13 @@ void vita_prof_record_ds_render(uint64_t us) {
     atomic_fetch_add_explicit(&prof.win_frames_emulated, 1, memory_order_relaxed);
 }
 
+void vita_prof_record_ppu_wait(int pipe, uint64_t us) {
+    atomic_uint *peak = &prof.ppu_wait_max[pipe != 0];
+    unsigned prev = atomic_load_explicit(peak, memory_order_relaxed);
+    while (us > prev && !atomic_compare_exchange_weak_explicit(
+               peak, &prev, (unsigned)us, memory_order_relaxed, memory_order_relaxed)) {}
+}
+
 void vita_prof_record_lock_wait(uint64_t us) {
     if (!prof.enabled) return;
     atomic_fetch_add_explicit(&prof.lock_wait_us, us, memory_order_relaxed);
@@ -563,7 +571,7 @@ void vita_prof_tick(uint64_t now_us) {
     int n = snprintf(line, sizeof line,
                      "tick scene=%s emul_fps=%.2f present_fps=%.2f skip_fps=%.2f speed_x=%.3f "
                      "arm9_us=%llu ds_us=%llu(s=%llu,bg=%llu,obj=%llu,mix=%llu) ss_us=%llu spu_us=%llu "
-                     "up_us=%llu pres_us=%llu pres_p95=%u lock_us=%llu disp_hit=%.2f%% up_kbs=%.1f "
+                     "up_us=%llu pres_us=%llu pres_p95=%u lock_us=%llu slot_max_us=%u pipe_max_us=%u disp_hit=%.2f%% up_kbs=%.1f "
                      "tsw=%u sil=%u drp=%u free_user=%.1fM cdram=%.1fM phy=%.1fM heap=%.1fM\n",
                      prof.scene, emul_fps, pres_fps, skip_fps, speed_x,
                      (unsigned long long)(cpu_us / denom_emul),
@@ -578,6 +586,8 @@ void vita_prof_tick(uint64_t now_us) {
                      (unsigned long long)(pres_us / denom_pres),
                      pres_p95,
                      (unsigned long long)(lock_us / denom_pres),
+                     atomic_exchange_explicit(&prof.ppu_wait_max[0], 0, memory_order_relaxed),
+                     atomic_exchange_explicit(&prof.ppu_wait_max[1], 0, memory_order_relaxed),
                      d_pct, up_kb_s, tsw, sil, drp, u_mb, c_mb, p_mb, heap_mb);
     if (n > 0) {
         ring_push(&perf_ring, line, (size_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));

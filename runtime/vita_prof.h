@@ -64,6 +64,7 @@ void vita_prof_record_frame(int produced, uint64_t present_interval_us, uint64_t
 void vita_prof_record_upload(int plane, uint64_t bytes);
 void vita_prof_record_ds_render(uint64_t us);
 void vita_prof_record_lock_wait(uint64_t us);
+void vita_prof_record_ppu_wait(int pipe, uint64_t us);
 void vita_prof_record_audio(int silence_inserted, int queue_dropped);
 void vita_prof_record_first_input(void);
 
@@ -99,6 +100,7 @@ static inline void vita_prof_record_frame(int produced, uint64_t present_interva
 static inline void vita_prof_record_upload(int plane, uint64_t bytes) { (void)plane; (void)bytes; }
 static inline void vita_prof_record_ds_render(uint64_t us) { (void)us; }
 static inline void vita_prof_record_lock_wait(uint64_t us) { (void)us; }
+static inline void vita_prof_record_ppu_wait(int pipe, uint64_t us) { (void)pipe; (void)us; }
 static inline void vita_prof_record_audio(int silence_inserted, int queue_dropped) {
     (void)silence_inserted; (void)queue_dropped;
 }
