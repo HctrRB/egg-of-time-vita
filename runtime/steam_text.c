@@ -439,6 +439,7 @@ static void load_fonts(const char *lang) {
     gfxfont_extra_reset();
     for (size_t i = 0; i < SDL_arraysize(regional); i++) {
         if (strcmp(regional[i].lang, lang)) continue;
+        gfxfont_load_pixels(lang);
         /* Load just one region. Older installations may still have the full collection. */
         if (!gfxfont_fallback_lang(regional[i].bundled, lang) &&
             !gfxfont_fallback_lang("ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc", lang) &&

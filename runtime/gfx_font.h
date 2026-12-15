@@ -16,6 +16,8 @@ int gfxfont_fallback_lang(const char *file, const char *lang);
 int gfxfont_extra(int small, uint32_t c);
 /* Clears registered extra glyphs and fallback TTF faces. */
 void gfxfont_extra_reset(void);
+/* Optional native pixel masks for the selected Steam region. */
+void gfxfont_load_pixels(const char *lang);
 /* Registers Unicode code point c for ROM glyph index g in big/small font. */
 void gfxfont_set_char(int small, int g, uint32_t c);
 /* Thread-safe snapshot of a unified crisp glyph (ROM text or GFXFONT_EXTRA); returns 1 if overridden cleanly. */

@@ -149,15 +149,19 @@ debugging, and third-party references for the **PlayStation Vita–exclusive** p
     2. `ux0:data/eggoftime/steam/resources.bin`
     3. `ux0:data/eggoftime/Steam/resources.bin`
     4. `app0:resources.bin` (only present if you pass `-DEGG_VITA_STEAM_RESOURCES=<file>` during a personal build)
-  - **Experimental in v0.5.** Some Japanese, Korean and Chinese characters may still be hard to read.
+  - **Experimental in v0.5.1.** Some Japanese, Korean and Chinese characters may still be hard to read.
   - The Builder and CMake package `res/vita/fonts/` in every VPK, including builds that load Steam text later.
-    The runtime opens only the selected `app0:fonts/<lang>.otf` for `ja`, `ko`, `zh-Hans` or `zh-Hant`.
+    The runtime loads native Fusion Pixel masks from `app0:fonts/<lang>.bin` and the matching fallback `app0:fonts/<lang>.otf` for `ja`, `ko`, `zh-Hans` or `zh-Hant`.
     If that file cannot load, it tries the old `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` and regional TTF paths.
   - Maintainers can regenerate the subsets after Steam text updates with FontTools 4.69.1 and
     `python tools/subset_cjk.py NotoSansCJK-Regular.ttc resources.bin` using the trimmed nine-language archive.
     The [upstream collection](https://github.com/notofonts/noto-cjk/tree/main/Sans/OTC) is version 2.004
     (SHA-256 `b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a`).
-    Keep `OFL.txt` alongside the four generated files. End users need neither FontTools nor the original TTC.
+    Then put the 8 px and 10 px proportional TTF ZIPs from [Fusion Pixel 2026.11.10](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10) in one directory and run
+    `python tools/font/fusion_tables.py <directory>` with Pillow 13 and FontTools installed.
+    Keep both license files with the fonts. No build-time font tools are needed by players.
+  - Native glyphs reserve the last column for spacing. Korean syllables can take one more pixel than in v0.5.
+    The European DS text buffers support 10 rows for dialogue and 8 for small text. A 12 px face needs 11 ink rows before adding a shadow.
 - **LiveArea Packaging (`res/vita/sce_sys/`):** Standard `libpng` indexed PNG8 assets (`bit_depth=8`, `color_type=3`,
   non-interlaced, `IHDR`/`PLTE`/`IDAT`/`IEND` only): `icon0.png` (`128×128`), `pic0.png` (`960×544`),
   `livearea/contents/bg0.png` (`840×500`, < 128 KiB), `livearea/contents/startup.png` (`280×158`), and
@@ -234,7 +238,7 @@ Copy `resources.bin` to `ux0:data/eggoftime/resources.bin` on your Vita.
 - Local packaging command (from a completed `build-vita/`):
 
   ```sh
-  python tools/package_vita_builder.py --version v0.5 --build-dir build-vita --out-dir dist-builder --portable-win64
+  python tools/package_vita_builder.py --version v0.5.1 --build-dir build-vita --out-dir dist-builder --portable-win64
   ```
 
 ---

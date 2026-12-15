@@ -492,7 +492,8 @@ def build_vpk(
         "-a", "sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml",
     ]
     (work_dir / "fonts").mkdir(exist_ok=True)
-    for name in ("ja.otf", "ko.otf", "zh-Hans.otf", "zh-Hant.otf", "OFL.txt"):
+    for name in ("ja.otf", "ko.otf", "zh-Hans.otf", "zh-Hant.otf", "OFL.txt",
+                 "ja.bin", "ko.bin", "zh-Hans.bin", "zh-Hant.bin", "Pixel-Licenses.txt"):
         shutil.copy2(kit_dir / "fonts" / name, work_dir / "fonts" / name)
         pack_cmd.extend(["-a", f"fonts/{name}=fonts/{name}"])
     if bundled_steam is not None:
@@ -1042,7 +1043,7 @@ def bundle_portable_win64_tools(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package EggOfTime Vita Builder archive")
-    ap.add_argument("--version", default="v0.5", help="Release version label (e.g. v0.5)")
+    ap.add_argument("--version", default="v0.5.1", help="Release version label (e.g. v0.5.1)")
     ap.add_argument("--build-dir", default="build-vita", help="Completed Vita CMake build directory")
     ap.add_argument("--out-dir", default="dist-builder", help="Output directory for zip and checksums")
     ap.add_argument("--portable-win64", action="store_true", help="Bundle Windows VitaSDK + Python 3.12 + Capstone + dsd.exe (zero-install)")

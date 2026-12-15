@@ -66,6 +66,11 @@ typedef struct Face { uint8_t *data; stbtt_fontinfo info; int ascent, descent; }
 #define FACES 6
 static Face faces[FACES];
 static int face_count;
+
+/* tools/font/fusion_tables.py: sorted BMP key + 11 bytes (9x9) + 7 bytes (7x7). */
+enum { PIXEL_RECORD = 20 };
+static uint8_t *pixel_data;
+static size_t pixel_count;
 static SDL_AtomicInt extras_on;
 static SDL_InitState extra_lock_init;
 static SDL_Mutex *extra_lock;
@@ -475,6 +480,8 @@ static int render_1bpp_glyph(const char *const rows[UI_FONT_H], int gw, int h, i
     return SDL_clamp(gw + 1, 2, GLYPH_W);
 }
 
+static int pixel_glyph(int h, uint32_t cp, Glyph *gl);
+
 int gfxfont_extra(int small, uint32_t c) {
     SDL_Mutex *mtx = get_extra_lock();
     SDL_LockMutex(mtx);
@@ -497,6 +504,7 @@ int gfxfont_extra(int small, uint32_t c) {
     int dummy_w = 0;
     int have = lookup_crisp_bitmap(small, c, dummy_rows, &dummy_w);
     for (int k = 0; !have && k < face_count; k++) have = stbtt_FindGlyphIndex(&faces[k].info, (int)c) != 0;
+    if (!have) have = pixel_glyph(f->height, c, NULL);
     if (!have || f->extra_count == 0xFFFF) {
         SDL_UnlockMutex(mtx);
         return -1;
@@ -521,6 +529,25 @@ int gfxfont_extra(int small, uint32_t c) {
     return g;
 }
 
+void gfxfont_load_pixels(const char *lang) {
+    char path[64];
+    snprintf(path, sizeof path, "app0:fonts/%s.bin", lang);
+    size_t n = 0;
+    uint8_t *data = SDL_LoadFile(path, &n);
+    if (!data || n < 4 + PIXEL_RECORD || (n - 4) % PIXEL_RECORD || memcmp(data, "FP01", 4)) {
+        SDL_free(data);
+        rt_log("font: unavailable pixel table %s, using outline fonts", path);
+        return;
+    }
+    SDL_Mutex *lock = get_extra_lock();
+    SDL_LockMutex(lock);
+    SDL_free(pixel_data);
+    pixel_data = data;
+    pixel_count = (n - 4) / PIXEL_RECORD;
+    SDL_UnlockMutex(lock);
+    rt_log("font: loaded %s (Fusion Pixel 10/8)", path);
+}
+
 void gfxfont_extra_reset(void) {
     SDL_Mutex *mtx = get_extra_lock();
     SDL_LockMutex(mtx);
@@ -532,6 +559,9 @@ void gfxfont_extra_reset(void) {
     }
     for (int k = 0; k < face_count; k++) SDL_free(faces[k].data);
     face_count = 0;
+    SDL_free(pixel_data);
+    pixel_data = NULL;
+    pixel_count = 0;
     SDL_SetAtomicInt(&extras_on, 0);
     SDL_UnlockMutex(mtx);
 }
@@ -607,6 +637,39 @@ static int ttf_glyph_native(const Font *f, const stbtt_fontinfo *info, int ascen
     return SDL_clamp(adv, 2, GLYPH_W);
 }
 
+/* Use the original DS cell height. Keep the final column clear even of
+ * shadow, so adjacent ideographs have a gap without adding a column to every cell. */
+static int pixel_glyph(int h, uint32_t cp, Glyph *gl) {
+    if ((h != 10 && h != 8) || cp < 0x3001 || cp > 0xD7AF) return 0;
+    size_t lo = 0, hi = pixel_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const uint8_t *rec = pixel_data + 4 + mid * PIXEL_RECORD;
+        uint32_t key = rec[0] | ((uint32_t)rec[1] << 8);
+        if (key < cp) lo = mid + 1;
+        else if (key > cp) hi = mid;
+        else {
+            const uint8_t *mask = rec + (h == 10 ? 2 : 13);
+            int ink = 0;
+            for (int y = 0; y < h - 1; y++) {
+                for (int x = 0; x < h - 1; x++) {
+                    int bit = y * (h - 1) + x;
+                    if (!(mask[bit >> 3] & (1u << (bit & 7)))) continue;
+                    if (!gl) return 1; /* coverage query when no outline is available */
+                    gl->native[y][x] = 1;
+                    if (x + 1 < h - 1) gl->native[y + 1][x + 1] = 3;
+                    ink = 1;
+                }
+            }
+            if (!ink) return 0;
+            gl->adv = h;
+            gl->valid = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int build_crisp_glyph(const Font *f, uint32_t cp, int rom_adv, Glyph *gl) {
     gl->gen = f->gen;
     gl->valid = 0;
@@ -622,6 +685,8 @@ static int build_crisp_glyph(const Font *f, uint32_t cp, int rom_adv, Glyph *gl)
         gl->valid = 1;
         return 1;
     }
+
+    if (!rom_adv && pixel_glyph(f->height, cp, gl)) return 1;
 
     int gi = 0;
     const stbtt_fontinfo *info = NULL;

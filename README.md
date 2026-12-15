@@ -1,6 +1,8 @@
 # Egg of Time — PlayStation Vita Port
 
-**[v0.5 changes](docs/RELEASE-v0.5.md)** · Pixel Perfect 3× gameplay, sharper text and experimental CJK rendering.
+**[v0.5.1 changes](docs/RELEASE-v0.5.1.md)** · Experimental Fusion Pixel fonts for Chinese, Japanese and Korean.
+
+[v0.5 changes](docs/RELEASE-v0.5.md) · Pixel Perfect 3× gameplay, sharper text and experimental CJK rendering.
 
 **A native, PlayStation Vita–exclusive port of *Chrono Trigger* for Nintendo DS**, based on the upstream
 [Egg of Time](https://github.com/power-pudu/egg-of-time) static recompilation by
@@ -109,8 +111,8 @@ or any of the 9 languages.
 
 - **Latin accented languages (`es`, `de`, `it`, `fr`):** render out of the box via built-in bitmap glyphs (`¡`, `¿`,
   `ñ`, `á`, `é`, `í`, `ó`, `ú`, `ü`, `ß`, etc.).
-- **Japanese, Korean and Chinese (experimental in v0.5)** may still be hard to read, especially in small menus. These languages use regional subsets of Noto Sans CJK Regular bundled in every new VPK.
-  Only the selected region loads. The [font license](res/vita/fonts/OFL.txt) is included in the Builder and VPK.
+- **Japanese, Korean and Chinese (experimental)** use native 10 px Fusion Pixel glyphs for dialogue and 8 px glyphs for small text in v0.5.1. Regional Noto Sans CJK subsets cover missing or ambiguous glyphs. Some characters may still be hard to read.
+  Only the selected region loads. The Builder and VPK include the [pixel font licenses](res/vita/fonts/Pixel-Licenses.txt) and [Noto license](res/vita/fonts/OFL.txt).
 - **Text translations only — all other mods and Steam media are disabled by design:** cutscenes, music, sound
   effects, extended room edges, HD texture packs, RetroArch shaders, ROM patches, Steam presence/achievements, and
   RetroAchievements are completely removed from this PS Vita port to preserve 60 FPS performance and memory headroom.
