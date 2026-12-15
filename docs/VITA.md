@@ -149,9 +149,14 @@ debugging, and third-party references for the **PlayStation Vita–exclusive** p
     2. `ux0:data/eggoftime/steam/resources.bin`
     3. `ux0:data/eggoftime/Steam/resources.bin`
     4. `app0:resources.bin` (only present if you pass `-DEGG_VITA_STEAM_RESOURCES=<file>` during a personal build)
-  - CJK Steam languages (`ja`, `ko`, `zh-Hans`, `zh-Hant`) additionally look for
-    `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` (and optional Latin fallback fonts under
-    `ux0:data/eggoftime/fonts/`).
+  - The Builder and CMake package `res/vita/fonts/` in every VPK, including builds that load Steam text later.
+    The runtime opens only the selected `app0:fonts/<lang>.otf` for `ja`, `ko`, `zh-Hans` or `zh-Hant`.
+    If that file cannot load, it tries the old `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` and regional TTF paths.
+  - Maintainers can regenerate the subsets after Steam text updates with FontTools 4.69.1 and
+    `python tools/subset_cjk.py NotoSansCJK-Regular.ttc resources.bin` using the trimmed nine-language archive.
+    The [upstream collection](https://github.com/notofonts/noto-cjk/tree/main/Sans/OTC) is version 2.004
+    (SHA-256 `b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a`).
+    Keep `OFL.txt` alongside the four generated files. End users need neither FontTools nor the original TTC.
 - **LiveArea Packaging (`res/vita/sce_sys/`):** Standard `libpng` indexed PNG8 assets (`bit_depth=8`, `color_type=3`,
   non-interlaced, `IHDR`/`PLTE`/`IDAT`/`IEND` only): `icon0.png` (`128×128`), `pic0.png` (`960×544`),
   `livearea/contents/bg0.png` (`840×500`, < 128 KiB), `livearea/contents/startup.png` (`280×158`), and

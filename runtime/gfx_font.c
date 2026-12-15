@@ -573,12 +573,19 @@ static int ttf_glyph_native(const Font *f, const stbtt_fontinfo *info, int ascen
             else if (top + bh > h) top = h - bh;
             if (top < 0) top = 0;
             const int xoff = x0 < 0 ? -x0 : 0;
+            /* Thin punctuation can fall entirely below the normal cutoff at 8–10 px.
+             * Keep the original result whenever at least one visible pixel survives. */
+            int peak = 0;
+            for (int j = 0; j < bh && top + j < rows && peak < 96; j++)
+                for (int i = 0; i < bw && x0 + xoff + i < w - 1; i++)
+                    if (bmp[j * bw + i] > peak) peak = bmp[j * bw + i];
+            const int cutoff = peak >= 96 ? 96 : (peak * 2 + 2) / 3;
             for (int j = 0; j < bh; j++) {
                 const int y = top + j;
                 if (y < 0 || y >= rows) continue;
                 for (int i = 0; i < bw; i++) {
                     const int x = x0 + xoff + i;
-                    if (x >= 0 && x < w - 1 && bmp[j * bw + i] >= 96) {
+                    if (x >= 0 && x < w - 1 && cutoff && bmp[j * bw + i] >= cutoff) {
                         letter[y * w + x] = 1;
                         if (x > max_x) max_x = x;
                     }

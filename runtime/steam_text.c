@@ -426,29 +426,31 @@ static int learn(void) {
 /* ---- the fonts for letters the game's lack ---- */
 
 static void load_fonts(const char *lang) {
-    static const struct { const char *lang, *file; } by_lang[] = {
-        {"ja", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
-        {"ja", "ux0:data/eggoftime/fonts/NotoSansJP-Regular.ttf"},
-        {"ko", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
-        {"ko", "ux0:data/eggoftime/fonts/NotoSansKR-Regular.ttf"},
-        {"zh-Hans", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
-        {"zh-Hans", "ux0:data/eggoftime/fonts/NotoSansSC-Regular.ttf"},
-        {"zh-Hant", "ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc"},
-        {"zh-Hant", "ux0:data/eggoftime/fonts/NotoSansTC-Regular.ttf"},
-        {"", "ux0:data/eggoftime/fonts/font.ttf"},
-        {"", "ux0:data/eggoftime/fonts/NotoSans-Regular.ttf"},
-        {"", "ux0:data/eggoftime/fonts/DejaVuSans.ttf"},
-        {"", "ux0:data/eggoftime/font.ttf"},
+    static const struct { const char *lang, *bundled, *alternate; } regional[] = {
+        {"ja",      "app0:fonts/ja.otf",      "ux0:data/eggoftime/fonts/NotoSansJP-Regular.ttf"},
+        {"ko",      "app0:fonts/ko.otf",      "ux0:data/eggoftime/fonts/NotoSansKR-Regular.ttf"},
+        {"zh-Hans", "app0:fonts/zh-Hans.otf", "ux0:data/eggoftime/fonts/NotoSansSC-Regular.ttf"},
+        {"zh-Hant", "app0:fonts/zh-Hant.otf", "ux0:data/eggoftime/fonts/NotoSansTC-Regular.ttf"},
+    };
+    static const char *const optional[] = {
+        "ux0:data/eggoftime/fonts/font.ttf", "ux0:data/eggoftime/fonts/NotoSans-Regular.ttf",
+        "ux0:data/eggoftime/fonts/DejaVuSans.ttf", "ux0:data/eggoftime/font.ttf",
     };
     gfxfont_extra_reset();
-    for (int pass = 0; pass < 2; pass++) {
-        for (size_t i = 0; i < SDL_arraysize(by_lang); i++) {
-            if ((*by_lang[i].lang == 0) != pass || (pass == 0 && strcmp(by_lang[i].lang, lang))) continue;
-            int again = 0;
-            for (size_t k = 0; k < i; k++) again |= !strcmp(by_lang[k].file, by_lang[i].file) && !strcmp(by_lang[k].lang, lang);
-            if (pass && again) continue;
-            if (gfxfont_fallback_lang(by_lang[i].file, lang) && !pass) break;
-        }
+    for (size_t i = 0; i < SDL_arraysize(regional); i++) {
+        if (strcmp(regional[i].lang, lang)) continue;
+        /* Load just one region. Older installations may still have the full collection. */
+        if (!gfxfont_fallback_lang(regional[i].bundled, lang) &&
+            !gfxfont_fallback_lang("ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc", lang) &&
+            !gfxfont_fallback_lang(regional[i].alternate, lang))
+            rt_log("steam text: no regional font for %s; unsupported lines keep ROM text", lang);
+        break;
+    }
+    for (size_t i = 0; i < SDL_arraysize(optional); i++) {
+        FILE *file = fopen(optional[i], "rb");
+        if (!file) continue;
+        fclose(file);
+        gfxfont_fallback_lang(optional[i], lang);
     }
 }
 

@@ -86,7 +86,7 @@ LiveArea packaging).
 | Runtime & profiling logs | `ux0:data/eggoftime/eggoftime.log`, `ux0:data/eggoftime/eggoftime_perf.log` |
 | Optional runtime switches (`KEY=VALUE`) | `ux0:data/eggoftime/egg_env.txt` |
 | Optional Steam text translations archive | `ux0:data/eggoftime/resources.bin` (also checks `steam/resources.bin` or bundled `app0:resources.bin`) |
-| Optional CJK fallback font (`ja`/`ko`/`zh`) | `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` |
+| Japanese, Korean and Chinese fonts | Included in the VPK. No separate installation needed. |
 
 ## Optional Multilingual Text Translations (From Your Steam Copy)
 
@@ -107,8 +107,8 @@ or any of the 9 languages.
 
 - **Latin accented languages (`es`, `de`, `it`, `fr`):** render out of the box via built-in bitmap glyphs (`¡`, `¿`,
   `ñ`, `á`, `é`, `í`, `ó`, `ú`, `ü`, `ß`, etc.).
-- **CJK languages (`ja`, `ko`, `zh-Hans`, `zh-Hant`):** additionally place `NotoSansCJK-Regular.ttc` in
-  `ux0:data/eggoftime/fonts/`.
+- **Japanese, Korean and Chinese** use regional subsets of Noto Sans CJK Regular bundled in every new VPK.
+  Only the selected region loads. The [font license](res/vita/fonts/OFL.txt) is included in the Builder and VPK.
 - **Text translations only — all other mods and Steam media are disabled by design:** cutscenes, music, sound
   effects, extended room edges, HD texture packs, RetroArch shaders, ROM patches, Steam presence/achievements, and
   RetroAchievements are completely removed from this PS Vita port to preserve 60 FPS performance and memory headroom.

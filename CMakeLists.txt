@@ -178,6 +178,14 @@ file(COPY "${VITA_LIVEAREA_DIR}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 set(_vita_pack_flags
     "-a sce_sys/icon0.png=sce_sys/icon0.png -a sce_sys/pic0.png=sce_sys/pic0.png -a sce_sys/livearea/contents/bg0.png=sce_sys/livearea/contents/bg0.png -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png -a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml")
 
+# Keep fonts available when Steam text is installed later under ux0:data.
+foreach(asset IN ITEMS ja.otf ko.otf zh-Hans.otf zh-Hant.otf OFL.txt)
+    set(font_src "${CMAKE_CURRENT_SOURCE_DIR}/res/vita/fonts/${asset}")
+    configure_file("${font_src}" "fonts/${asset}" COPYONLY)
+    set_property(TARGET eggoftime APPEND PROPERTY LINK_DEPENDS "${font_src}")
+    string(APPEND _vita_pack_flags " -a fonts/${asset}=fonts/${asset}")
+endforeach()
+
 set(EGG_VITA_STEAM_RESOURCES "" CACHE FILEPATH "Optional trimmed Steam resources.bin packaged as app0:resources.bin")
 if(EGG_VITA_STEAM_RESOURCES AND EXISTS "${EGG_VITA_STEAM_RESOURCES}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EGG_VITA_STEAM_RESOURCES}")

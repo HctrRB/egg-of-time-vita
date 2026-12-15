@@ -150,7 +150,7 @@ pre{margin:0;height:240px;overflow:auto;background:#070b12;border:1px solid rgba
         <input id="steam" type="text" placeholder="Opcional: ...\steamapps\common\Chrono Trigger\resources.bin (o el recortado de la web)">
         <button class="btn-browse" type="button" onclick="pick('steam')">Elegir .bin...</button>
       </div>
-      <div class="hint">Puedes seleccionar el <code>resources.bin</code> completo de tu instalación de Steam o el recortado (~2,7 MiB). El builder extrae solo los 9 idiomas y los mete dentro de la VPK.</div>
+      <div class="hint">Puedes seleccionar el <code>resources.bin</code> completo de tu instalación de Steam o el recortado (~2,7 MiB). El builder extrae solo los 9 idiomas y los mete dentro de la VPK. Las fuentes de japonés, coreano y chino ya están incluidas.</div>
     </div>
 
     <div class="row">
@@ -491,6 +491,10 @@ def build_vpk(
         "-a", "sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png",
         "-a", "sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml",
     ]
+    (work_dir / "fonts").mkdir(exist_ok=True)
+    for name in ("ja.otf", "ko.otf", "zh-Hans.otf", "zh-Hant.otf", "OFL.txt"):
+        shutil.copy2(kit_dir / "fonts" / name, work_dir / "fonts" / name)
+        pack_cmd.extend(["-a", f"fonts/{name}=fonts/{name}"])
     if bundled_steam is not None:
         pack_cmd.extend(["-a", "resources.bin=resources.bin"])
     pack_cmd.extend(["-s", "param.sfo", "-b", "eggoftime.self", "eggoftime.vpk"])
@@ -747,6 +751,7 @@ Capstone, dsd.exe, motor de PS Vita, SDL3 y LiveArea). No necesitas instalar nad
    - Japón  (YQUJ): SHA-1 afc91a3f1f6c1bd02845b76416239e4dabfae19f
    (Opcional para Español y 8 idiomas más: elige también el archivo resources.bin
    de tu copia de Steam, completo o recortado, para integrarlo en la VPK.)
+   Las fuentes de japonés, coreano y chino se incluyen automáticamente.
 3. Pulsa "Crear eggoftime.vpk" y espera a que termine.
 4. Instala eggoftime.vpk con VitaShell y copia tu ROM dentro de la carpeta
    ux0:data/eggoftime/ con el nombre CT.nds.
@@ -766,6 +771,7 @@ No copyrighted game code, ROMs, or Steam data are included.
    - Japan  (YQUJ): SHA-1 afc91a3f1f6c1bd02845b76416239e4dabfae19f
    (Optional for Spanish + 8 more languages: pick your Steam copy's
    resources.bin — either full or web-trimmed — to embed all 9 languages.)
+   Japanese, Korean and Chinese fonts are included automatically.
 3. Click "Crear eggoftime.vpk" and wait for it to finish.
 4. Install eggoftime.vpk via VitaShell, then create folder ux0:data/eggoftime/
    and copy your ROM inside it named CT.nds.
@@ -1110,6 +1116,7 @@ def main() -> int:
         )
         shutil.copy2(repo / "tools" / "pack_steam_langs.py", stage / "tools" / "pack_steam_langs.py")
         shutil.copytree(repo / "res" / "vita" / "sce_sys", stage / "sce_sys")
+        shutil.copytree(repo / "res" / "vita" / "fonts", stage / "fonts")
         shutil.copy2(repo / "LICENSE.md", stage / "LICENSE.md")
         if (repo / "res" / "licenses").is_dir():
             shutil.copytree(repo / "res" / "licenses", stage / "licenses")
