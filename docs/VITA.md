@@ -149,6 +149,7 @@ debugging, and third-party references for the **PlayStation Vita–exclusive** p
     2. `ux0:data/eggoftime/steam/resources.bin`
     3. `ux0:data/eggoftime/Steam/resources.bin`
     4. `app0:resources.bin` (only present if you pass `-DEGG_VITA_STEAM_RESOURCES=<file>` during a personal build)
+  - **Experimental in v0.5.** Some Japanese, Korean and Chinese characters may still be hard to read.
   - The Builder and CMake package `res/vita/fonts/` in every VPK, including builds that load Steam text later.
     The runtime opens only the selected `app0:fonts/<lang>.otf` for `ja`, `ko`, `zh-Hans` or `zh-Hant`.
     If that file cannot load, it tries the old `ux0:data/eggoftime/fonts/NotoSansCJK-Regular.ttc` and regional TTF paths.
@@ -233,7 +234,7 @@ Copy `resources.bin` to `ux0:data/eggoftime/resources.bin` on your Vita.
 - Local packaging command (from a completed `build-vita/`):
 
   ```sh
-  python tools/package_vita_builder.py --version v0.4.1 --build-dir build-vita --out-dir dist-builder --portable-win64
+  python tools/package_vita_builder.py --version v0.5 --build-dir build-vita --out-dir dist-builder --portable-win64
   ```
 
 ---

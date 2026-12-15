@@ -1,5 +1,7 @@
 # Egg of Time — PlayStation Vita Port
 
+**[v0.5 changes](docs/RELEASE-v0.5.md)** · Pixel Perfect 3× gameplay, sharper text and experimental CJK rendering.
+
 **A native, PlayStation Vita–exclusive port of *Chrono Trigger* for Nintendo DS**, based on the upstream
 [Egg of Time](https://github.com/power-pudu/egg-of-time) static recompilation by
 [Power Pudu](https://github.com/power-pudu).
@@ -36,7 +38,7 @@ LiveArea packaging).
 
 > [!TIP]
 > **Web Hub & Browser Tools:** **[hctrrb.github.io/egg-of-time-vita](https://hctrrb.github.io/egg-of-time-vita/)** —
-> 1-click download for the zero-install Portable Builder (`EggOfTime-Vita-Builder-v0.4.1-win64.zip`), client-side `.nds`
+> 1-click download for the zero-install Portable Builder (`EggOfTime-Vita-Builder-<version>-win64.zip`), client-side `.nds`
 > ROM SHA-1 validator, and client-side Steam `resources.bin` translation trimmer (nothing is ever uploaded).
 
 | Title Screen (ES, 960×544) | Millennial Fair (16:9 Widescreen) | Guardia Forest Battle (Classic UI) |
@@ -107,7 +109,7 @@ or any of the 9 languages.
 
 - **Latin accented languages (`es`, `de`, `it`, `fr`):** render out of the box via built-in bitmap glyphs (`¡`, `¿`,
   `ñ`, `á`, `é`, `í`, `ó`, `ú`, `ü`, `ß`, etc.).
-- **Japanese, Korean and Chinese** use regional subsets of Noto Sans CJK Regular bundled in every new VPK.
+- **Japanese, Korean and Chinese (experimental in v0.5)** may still be hard to read, especially in small menus. These languages use regional subsets of Noto Sans CJK Regular bundled in every new VPK.
   Only the selected region loads. The [font license](res/vita/fonts/OFL.txt) is included in the Builder and VPK.
 - **Text translations only — all other mods and Steam media are disabled by design:** cutscenes, music, sound
   effects, extended room edges, HD texture packs, RetroArch shaders, ROM patches, Steam presence/achievements, and

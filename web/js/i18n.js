@@ -99,7 +99,7 @@ window.EGG_I18N = {
     f_cfg: "Ajustes del juego y controles",
     f_steam: "Traducciones de Steam (opcional, ~2,7 MiB)",
     f_cjk: "Fuentes de japonés, coreano y chino",
-    f_cjk_included: "Incluidas en el VPK",
+    f_cjk_included: "Desde v0.5 se incluyen en el VPK en fase de prueba. Algunos caracteres aún pueden ser difíciles de leer.",
     f_logs: "Registro y telemetría opcional",
     ctl_panel_title: "Controles en PS Vita (totalmente remapeables)",
     ctl_col_ds: "Acción / Nintendo DS",
@@ -119,7 +119,7 @@ window.EGG_I18N = {
     c_exit: "Salir / Auto-Combate",
     c_exit_v: "Mantener SELECT 3 s para salir · Triángulo (o AUTO táctil) en batalla",
     known_issue:
-      "Aviso de esta versión (v0.4): la sección Contenido Extra del menú de título está deshabilitada temporalmente en PS Vita mientras se resuelven fallos de sus subescenas en hardware real. El modo historia completo, combates, menús y guardados funcionan con normalidad.",
+      "Aviso: la sección Contenido Extra del menú de título está deshabilitada temporalmente en PS Vita mientras se resuelven fallos de sus subescenas en hardware real. El modo historia completo, combates, menús y guardados funcionan con normalidad.",
     credits_heading: "Aviso Legal, Créditos y Referencias",
     credits_sub:
       "Proyecto fan no oficial, sin afiliación ni respaldo de Square Enix, Nintendo ni Sony Interactive Entertainment. No incluye ni distribuye ROMs, ejecutables del juego ni archivos de Steam.",
@@ -225,7 +225,7 @@ window.EGG_I18N = {
     f_cfg: "Settings & custom controls",
     f_steam: "Steam text translations (optional, ~2.7 MiB)",
     f_cjk: "Japanese, Korean and Chinese fonts",
-    f_cjk_included: "Included in the VPK",
+    f_cjk_included: "Bundled from v0.5. Rendering is experimental and some characters may still be hard to read.",
     f_logs: "Optional logs & telemetry",
     ctl_panel_title: "PS Vita Controls (Fully Remappable)",
     ctl_col_ds: "Action / Nintendo DS",
@@ -245,7 +245,7 @@ window.EGG_I18N = {
     c_exit: "Exit / Auto Battle",
     c_exit_v: "Hold SELECT 3s to exit · Triangle (or tap AUTO) in battle",
     known_issue:
-      "Release note (v0.4): Title-screen Extras is temporarily disabled on PS Vita while real-hardware sub-scene freezes are resolved. The full story adventure, battles, menus, and saves work normally.",
+      "Release note: Title-screen Extras is temporarily disabled on PS Vita while real-hardware sub-scene freezes are resolved. The full story adventure, battles, menus, and saves work normally.",
     credits_heading: "Legal Notice, Credits & References",
     credits_sub:
       "Unofficial fan project, not affiliated with or endorsed by Square Enix, Nintendo, or Sony Interactive Entertainment. Contains and distributes no ROMs, game binaries, or Steam assets.",

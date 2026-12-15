@@ -150,7 +150,7 @@ pre{margin:0;height:240px;overflow:auto;background:#070b12;border:1px solid rgba
         <input id="steam" type="text" placeholder="Opcional: ...\steamapps\common\Chrono Trigger\resources.bin (o el recortado de la web)">
         <button class="btn-browse" type="button" onclick="pick('steam')">Elegir .bin...</button>
       </div>
-      <div class="hint">Puedes seleccionar el <code>resources.bin</code> completo de tu instalación de Steam o el recortado (~2,7 MiB). El builder extrae solo los 9 idiomas y los mete dentro de la VPK. Las fuentes de japonés, coreano y chino ya están incluidas.</div>
+      <div class="hint">Puedes seleccionar el <code>resources.bin</code> completo de tu instalación de Steam o el recortado (~2,7 MiB). El builder extrae solo los 9 idiomas y los mete dentro de la VPK. Las fuentes de japonés, coreano y chino están incluidas. Su legibilidad sigue en pruebas, especialmente en textos pequeños.</div>
     </div>
 
     <div class="row">
@@ -752,6 +752,7 @@ Capstone, dsd.exe, motor de PS Vita, SDL3 y LiveArea). No necesitas instalar nad
    (Opcional para Español y 8 idiomas más: elige también el archivo resources.bin
    de tu copia de Steam, completo o recortado, para integrarlo en la VPK.)
    Las fuentes de japonés, coreano y chino se incluyen automáticamente.
+   Su legibilidad sigue en pruebas. Algunos caracteres aún pueden ser difíciles de leer.
 3. Pulsa "Crear eggoftime.vpk" y espera a que termine.
 4. Instala eggoftime.vpk con VitaShell y copia tu ROM dentro de la carpeta
    ux0:data/eggoftime/ con el nombre CT.nds.
@@ -772,6 +773,7 @@ No copyrighted game code, ROMs, or Steam data are included.
    (Optional for Spanish + 8 more languages: pick your Steam copy's
    resources.bin — either full or web-trimmed — to embed all 9 languages.)
    Japanese, Korean and Chinese fonts are included automatically.
+   Rendering is experimental. Some characters may still be hard to read.
 3. Click "Crear eggoftime.vpk" and wait for it to finish.
 4. Install eggoftime.vpk via VitaShell, then create folder ux0:data/eggoftime/
    and copy your ROM inside it named CT.nds.
@@ -1040,7 +1042,7 @@ def bundle_portable_win64_tools(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package EggOfTime Vita Builder archive")
-    ap.add_argument("--version", default="v0.4.1", help="Release version label (e.g. v0.4.1)")
+    ap.add_argument("--version", default="v0.5", help="Release version label (e.g. v0.5)")
     ap.add_argument("--build-dir", default="build-vita", help="Completed Vita CMake build directory")
     ap.add_argument("--out-dir", default="dist-builder", help="Output directory for zip and checksums")
     ap.add_argument("--portable-win64", action="store_true", help="Bundle Windows VitaSDK + Python 3.12 + Capstone + dsd.exe (zero-install)")
