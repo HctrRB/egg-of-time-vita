@@ -11,10 +11,13 @@ on:
     types:
       - edited
       - released
+      - published
+      - deleted
+      - unpublished
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag to sync (defaults to latest)"
+        description: "Legacy Builder input (ignored). Pages always follows the latest public release."
         required: false
         type: string
 
@@ -29,9 +32,6 @@ concurrency:
 
 jobs:
   build-site:
-    if: >
-      github.event_name != 'release' ||
-      (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -48,18 +48,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          INPUT_TAG: ${{ inputs.release_tag }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
-          STAMP: ${{ github.sha }}-${{ github.run_number }}
+          STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-${EVENT_TAG}}"
           RAW_JSON="$(mktemp)"
-          if [[ -n "${TAG}" ]]; then
-            gh api "repos/${REPO}/releases/tags/${TAG}" > "${RAW_JSON}" || echo "{}" > "${RAW_JSON}"
-          else
-            gh api "repos/${REPO}/releases/latest" > "${RAW_JSON}" || echo "{}" > "${RAW_JSON}"
-          fi
+          # An edited tag or a delayed Builder job may refer to an older version.
+          gh api "repos/${REPO}/releases/latest" > "${RAW_JSON}"
           python3 - "${RAW_JSON}" "_site/release.json" "_site/js/release-fallback.js" "_site/index.html" "${STAMP}" <<'PY'
           import json, re, sys
 
@@ -98,7 +92,7 @@ jobs:
               json.dump(out, fh)
               fh.write(";\n")
 
-          short_stamp = stamp[:16]
+          short_stamp = stamp
           html = open(html_path, encoding="utf-8").read()
           html = re.sub(
               r'((?:href|src)="(?:css/styles\.css|js/[a-z0-9-]+\.js))"',

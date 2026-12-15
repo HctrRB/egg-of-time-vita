@@ -102,39 +102,38 @@
     }
   }
 
+  let checkingRelease = false;
+  let lastCheck = 0;
+
   async function fetchLatestRelease() {
-    // 1. Try live GitHub API first so new releases appear immediately without waiting for Pages rebuild.
+    if (checkingRelease || document.hidden || Date.now() - lastCheck < 60000) return;
+    checkingRelease = true;
+    lastCheck = Date.now();
     try {
-      const res = await fetch(REPO_API, {
-        headers: { Accept: "application/vnd.github+json" },
-        cache: "no-store"
-      });
-      if (res.ok) {
-        lastReleaseInfo = parseReleasePayload(await res.json());
-        renderReleaseBox();
-        return;
+      // Only GitHub decides which stable release is latest, even after a rollback.
+      for (const url of [REPO_API, "release.json"]) {
+        try {
+          const res = await fetch(url, { cache: "no-store", signal: window.AbortSignal?.timeout?.(10000) });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (!data.tag_name || data.draft || data.prerelease) continue;
+          const info = parseReleasePayload(data);
+          // A cached Pages response must not roll back a live result during an outage.
+          if (url !== REPO_API && lastReleaseInfo?.tag &&
+              (info.tag === lastReleaseInfo.tag ? lastReleaseInfo.asset :
+                !(Date.parse(info.publishedAt) > Date.parse(lastReleaseInfo.publishedAt)))) return;
+          lastReleaseInfo = info;
+          renderReleaseBox();
+          return;
+        } catch (_) {}
       }
-    } catch (_) {}
-
-    // 2. Fallback to build-stamped release metadata (immune to CDN stale cache) or release.json.
-    if (window.EGG_RELEASE_FALLBACK && window.EGG_RELEASE_FALLBACK.tag_name) {
-      lastReleaseInfo = parseReleasePayload(window.EGG_RELEASE_FALLBACK);
-      renderReleaseBox();
-      return;
+      if (!lastReleaseInfo?.tag) {
+        lastReleaseInfo = parseReleasePayload(window.EGG_RELEASE_FALLBACK);
+        renderReleaseBox();
+      }
+    } finally {
+      checkingRelease = false;
     }
-
-    try {
-      const localRes = await fetch("release.json", { cache: "no-store" });
-      if (localRes.ok) {
-        const localData = await localRes.json();
-        lastReleaseInfo = parseReleasePayload(localData);
-        renderReleaseBox();
-        return;
-      }
-    } catch (_) {}
-
-    lastReleaseInfo = { asset: null, tag: null, htmlUrl: RELEASES_URL };
-    renderReleaseBox();
   }
 
   function wireDropzone(zoneId, inputId, handler) {
@@ -317,5 +316,8 @@
 
     applyLanguage(detectLang());
     fetchLatestRelease();
+    document.addEventListener("visibilitychange", fetchLatestRelease);
+    window.addEventListener("pageshow", fetchLatestRelease);
+    window.setInterval(fetchLatestRelease, 5 * 60 * 1000);
   });
 })();
